@@ -6,10 +6,19 @@
     <string>com.bluraymonitor</string>
     <key>ProgramArguments</key>
     <array>
-        <string>__PROJECT_DIR__/scripts/run.sh</string>
+        <string>__PROJECT_DIR__/.venv/bin/python</string>
+        <string>-m</string>
+        <string>bluray_monitor</string>
+        <string>run</string>
     </array>
     <key>WorkingDirectory</key>
     <string>__PROJECT_DIR__</string>
+    <!-- chama o Python direto: o macOS bloqueia o bash de launchd na pasta Documentos -->
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PYTHONPATH</key>
+        <string>__PROJECT_DIR__</string>
+    </dict>
     <!-- a cada 4 horas -->
     <key>StartInterval</key>
     <integer>14400</integer>

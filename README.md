@@ -78,7 +78,7 @@ O banco espelha a wishlist a cada execução. Filmes removidos do YAML ficam com
 
 ### macOS (launchd, recomendado)
 
-O launchd roda as execuções perdidas quando o Mac acorda.
+O launchd roda as execuções perdidas quando o Mac acorda. O plist chama o Python do `.venv` direto, porque o macOS bloqueia scripts bash iniciados pelo launchd dentro da pasta Documentos.
 
 ```bash
 DIR="$(pwd)"
@@ -106,7 +106,7 @@ schtasks /Create /SC HOURLY /MO 4 /TN "bluray-monitor" ^
   /ST 00:00
 ```
 
-`scripts/run.sh` usa o Python do `.venv` e o `.env` do projeto, então não precisa ativar nada.
+`scripts/run.sh` usa o Python do `.venv` e o `.env` do projeto, então não precisa ativar nada. No macOS, se o projeto estiver em Documentos, use o launchd em vez do cron.
 
 ## Banco de dados
 
