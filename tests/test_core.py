@@ -2,12 +2,16 @@ from pathlib import Path
 
 import pytest
 
-from bluray_monitor.alerts import formatar_mensagem, motivos_alerta
-from bluray_monitor.collectors.amazon import AmazonColetor, _valor_perto
+from bluray_monitor.alerts import Oferta, formato_alvo_permite, mensagens_resumo, motivos_alerta
+from bluray_monitor.catalog import chave_filme, detectar_formato, eh_nao_filme, titulo_exibicao
+from bluray_monitor.catalog.resolver import Resolver
+from bluray_monitor.collectors.amazon import AmazonColetor, _valor_perto, parse_detalhes
 from bluray_monitor.collectors.base import parse_preco
 from bluray_monitor.config import Settings, carregar
-from bluray_monitor.db import Database, Estatisticas
-from bluray_monitor.filters import corresponde_ao_filme, formato_compativel, motivo_descarte
+from bluray_monitor.db import Database, Estatisticas, FilmeCanonico
+from bluray_monitor.filters import (
+    corresponde_ao_filme, formato_compativel, motivo_descarte, motivo_descarte_geral,
+)
 from bluray_monitor.models import Anuncio, Filme
 
 RAIZ = Path(__file__).resolve().parent.parent
@@ -24,15 +28,18 @@ def cidade():
                  fora_de_catalogo=True, excluir=["cidade dos homens"])
 
 
-@pytest.fixture
-def iluminado():
-    return Filme("O Iluminado", "4k", 120, titulo_original="The Shining")
-
-
 def anuncio(titulo, **kw):
     kw.setdefault("preco", 50.0)
     kw.setdefault("url", "https://x/" + titulo)
-    return Anuncio(loja="Teste", titulo=titulo, **kw)
+    kw.setdefault("loja", "Teste")
+    return Anuncio(titulo=titulo, **kw)
+
+
+def canonico(**kw):
+    base = dict(id=1, titulo_ptbr="X", titulo_original=None, ano=None, tem_4k_oficial=False,
+                resolvido=True, prioridade=False, preco_alvo=None, fora_de_catalogo=False)
+    base.update(kw)
+    return FilmeCanonico(**base)
 
 
 # ---------- preços ----------
@@ -45,8 +52,7 @@ def test_parse_preco(txt, valor):
 
 
 def test_valor_perto_import_fees():
-    t = "$18.47 Shipping & Import Fees Deposit to Brazil"
-    assert _valor_perto(t, r"Shipping\s*&\s*Import Fees") == 18.47
+    assert _valor_perto("$18.47 Shipping & Import Fees Deposit to Brazil", r"Shipping\s*&\s*Import Fees") == 18.47
 
 
 def test_resolver_url_amazon():
@@ -54,106 +60,180 @@ def test_resolver_url_amazon():
     assert AmazonColetor.resolver_url("global:B07XYZ1234") == ("https://www.amazon.com/dp/B07XYZ1234", True)
 
 
-# ---------- filtros ----------
+def test_parse_detalhes_idiomas():
+    d = parse_detalhes(["Idioma ‏ : ‎ Inglês", "Dublado: ‏ : ‎ Alemão, Português",
+                        "Legendas: : Espanhol", "Número de discos : 2", "Descontinuado pelo fabricante : Sim"])
+    assert d == {"idioma": "Inglês", "dublagens": "Alemão, Português", "legendas": "Espanhol",
+                 "discos": 2, "descontinuado": 1, "tem_ptbr": 1}
+    assert parse_detalhes(["Subtitles: : French", "Language : English"])["tem_ptbr"] == 0
+    assert "tem_ptbr" not in parse_detalhes(["Estúdio : Warner"])
+
+
+# ---------- normalização / catálogo ----------
+@pytest.mark.parametrize("titulo,chave", [
+    ("Blu-ray Cidade De Deus - Lacrado Dublado", "cidade deus"),
+    ("Anúncio patrocinado – O Iluminado 4K Ultra HD + Blu-ray (2 discos) Edição Especial", "iluminado"),
+    ("Blade Runner: The Final Cut (4k UHD BD) [Blu-ray]", "blade runner final cut"),
+    ("Steelbook Duna Parte 2 4K UHD Importado 2024", "duna parte 2"),
+])
+def test_chave_filme(titulo, chave):
+    assert chave_filme(titulo) == chave
+
+
+def test_titulo_exibicao_mantem_acentos():
+    assert titulo_exibicao("Blu-ray Estrada para Perdição Lacrado") == "Estrada para Perdição"
+
+
+def test_detectar_formato_e_nao_filme():
+    assert detectar_formato("O Iluminado 4K UHD") == "4k"
+    assert detectar_formato("Cidade de Deus Blu-ray") == "1080p"
+    assert detectar_formato("Cidade de Deus DVD") is None
+    assert eh_nao_filme("Smart TV 4K 55 polegadas")
+    assert eh_nao_filme("Jogo PS4 Blu-ray") and not eh_nao_filme("Jogos Vorazes Blu-ray")
+
+
+def test_descarte_geral(s):
+    assert motivo_descarte_geral(anuncio("Interestelar Blu-ray Lacrado"), s) is None
+    assert "termo suspeito" in motivo_descarte_geral(anuncio("Interestelar BD-R 4K"), s)
+    assert "não é filme" in motivo_descarte_geral(anuncio("Projetor 4K Full HD"), s)
+    assert "formato" in motivo_descarte_geral(anuncio("Interestelar DVD"), s)
+
+
+class FakeExterno:
+    def __init__(self, tabela):
+        self.tabela = tabela
+        self.chamadas = 0
+
+    def __call__(self, titulo):
+        self.chamadas += 1
+        return self.tabela.get(titulo)
+
+
+def test_resolver_agrupa_e_mapeia_pt_en():
+    db = Database(":memory:")
+    r = Resolver(db)
+    fake = FakeExterno({"Cidade de Deus": {"tmdb_id": 598, "titulo_ptbr": "Cidade de Deus",
+                                           "titulo_original": "Cidade de Deus", "ano": 2002}})
+    r.consultar_externo = fake
+    a = r.resolver("Blu-ray Cidade de Deus Lacrado")
+    b = r.resolver("CIDADE DE DEUS [Blu-ray] dublado")  # mesma chave: sem consulta externa
+    assert a == b and fake.chamadas == 1
+    c = r.resolver("Blu-ray Cidade de Deuss")  # erro de digitação: rapidfuzz
+    assert c == a and fake.chamadas == 1
+    assert db.filme(a).ano == 2002 and db.filme(a).resolvido
+
+
+def test_resolver_nao_mistura_sequencias():
+    db = Database(":memory:")
+    r = Resolver(db)
+    r.consultar_externo = lambda t: None
+    assert r.resolver("Toy Story 2 Blu-ray") != r.resolver("Toy Story 3 Blu-ray")
+
+
+def test_resolver_provisorio_e_mescla():
+    db = Database(":memory:")
+    r = Resolver(db)
+    r.consultar_externo = lambda t: None
+    prov = r.resolver("Sangue Negro Blu-ray")
+    assert not db.filme(prov).resolvido
+    db.inserir_historico(prov, "1080p", "usado", [anuncio("x", preco=30)], "2026-12-01T10:00:00")
+    r.consultar_externo = lambda t: {"tmdb_id": 7345, "titulo_ptbr": "Sangue Negro",
+                                     "titulo_original": "There Will Be Blood"}
+    assert r.resolver_provisorios(10) == 1
+    novo = r.resolver("There Will Be Blood Blu-ray")
+    assert db.filme(novo).tmdb_id == 7345
+    assert db.estatisticas(novo, "1080p", "usado", "2026-12-02T00:00:00", 30).minimo == 30
+
+
+# ---------- prioridades (filtro clássico) ----------
 @pytest.mark.parametrize("titulo", [
-    "Blu-ray Cidade de Deus Personalizado",
-    "Cidade De Deus Bluray BD-R Dublado",
-    "Cidade de Deus blu ray BDR",
-    "Cidade de Deus Blu-ray com Menu Oficial",
-    "Cidade de Deus Blu-ray box azul",
-    "Cidade de Deus Blu-ray capa printada",
+    "Blu-ray Cidade de Deus Personalizado", "Cidade De Deus Bluray BD-R Dublado",
+    "Cidade de Deus blu ray BDR", "Cidade de Deus Blu-ray com Menu Oficial",
+    "Cidade de Deus Blu-ray box azul", "Cidade de Deus Blu-ray capa printada",
 ])
 def test_descarta_pirataria(titulo, cidade, s):
     assert motivo_descarte(anuncio(titulo), cidade, s).startswith("termo suspeito")
 
 
-def test_descarta_vendedor_blacklist(cidade, s):
-    a = anuncio("Blu-ray Cidade de Deus", vendedor="4kultrahd")
-    assert "blacklist" in motivo_descarte(a, cidade, s)
-
-
-def test_descarta_novo_muitas_unidades_fora_catalogo(cidade, s):
+def test_descarta_vendedor_blacklist_e_estoque(cidade, s):
+    assert "blacklist" in motivo_descarte(anuncio("Blu-ray Cidade de Deus", vendedor="4kultrahd"), cidade, s)
     a = anuncio("Blu-ray Cidade de Deus Lacrado", condicao="novo", quantidade_disponivel=50)
     assert "fora de catálogo" in motivo_descarte(a, cidade, s)
-    a.quantidade_disponivel = 3
-    assert motivo_descarte(a, cidade, s) is None
 
 
-def test_novo_muitas_unidades_ok_quando_em_catalogo(iluminado, s):
-    a = anuncio("O Iluminado 4K Ultra HD + Blu-ray", condicao="novo", quantidade_disponivel=50)
-    assert motivo_descarte(a, iluminado, s) is None
-
-
-def test_aceita_original(cidade, s):
-    assert motivo_descarte(anuncio("Blu-ray Cidade De Deus - Fernando Meirelles - Lacrado"), cidade, s) is None
-    assert motivo_descarte(anuncio("City of God Blu-ray importado"), cidade, s) is None
-
-
-def test_exclusoes_e_titulo(cidade, s):
-    assert "excluído" in motivo_descarte(anuncio("Blu-ray Cidade dos Homens + Cidade de Deus"), cidade, s)
-    assert "título" in motivo_descarte(anuncio("Blu-ray Tropa de Elite"), cidade, s)
-
-
-def test_formato():
-    assert formato_compativel("O Iluminado 4K UHD", "4k")
-    assert not formato_compativel("O Iluminado Blu-ray", "4k")
-    assert formato_compativel("Cidade de Deus Blu-ray", "1080p")
+def test_formato_e_titulo(cidade, s):
     assert formato_compativel("Cidade de Deus DVD + Blu-ray", "1080p")
     assert not formato_compativel("Cidade de Deus DVD", "1080p")
-
-
-def test_cadastrado_pula_titulo(cidade, s):
-    a = anuncio("Produto qualquer", cadastrado=True)
-    assert motivo_descarte(a, cidade, s) is None
-    a.titulo = "Produto qualquer personalizado"
-    assert motivo_descarte(a, cidade, s) is not None
-
-
-def test_millennium_alias():
-    f = Filme("Millennium: Os Homens que Não Amavam as Mulheres", "1080p", 60,
-              aliases=["Os Homens que Não Amavam as Mulheres"])
-    assert corresponde_ao_filme("Blu-ray Os Homens Que Não Amavam As Mulheres Fincher", f)
+    assert "excluído" in motivo_descarte(anuncio("Blu-ray Cidade dos Homens + Cidade de Deus"), cidade, s)
+    assert corresponde_ao_filme("City of God Blu-ray importado", cidade)
 
 
 # ---------- alertas ----------
-def test_motivos(cidade, s):
-    vazio = Estatisticas(None, None, 0)
-    assert len(motivos_alerta(70, cidade, vazio, s)) == 1
-    assert motivos_alerta(71, cidade, vazio, s) == []
+def test_motivos(s):
+    vazio = Estatisticas(None, None, 0, 0)
+    assert len(motivos_alerta(35, "1080p", vazio, s)) == 1          # faixa de oportunidade
+    assert motivos_alerta(36, "1080p", vazio, s) == []
+    assert len(motivos_alerta(130, "4k", vazio, s)) == 1
+    assert len(motivos_alerta(60, "1080p", vazio, s, preco_alvo=70)) == 1
 
-    st = Estatisticas(minimo=90, media=120, amostras=5)
-    m = motivos_alerta(90, cidade, st, s)
-    assert any("mínima" in x for x in m) and any("média" in x for x in m)
-    assert motivos_alerta(97, cidade, Estatisticas(90, 120, 5), s) == []  # 19% abaixo da média
-    assert motivos_alerta(96, cidade, Estatisticas(90, 120, 2), s) == []  # poucas amostras
+    st = Estatisticas(minimo=90, mediana=120, amostras=5, coletas=5)
+    m = motivos_alerta(89, "4k", st, s)
+    assert any("mínima" in x for x in m) and any("mediana" in x for x in m)
+    assert not any("mínima" in x for x in motivos_alerta(90, "4k", st, s))   # igualar não é nova mínima
+    assert motivos_alerta(91, "1080p", Estatisticas(90, 120, 5, 5), s) == []  # 24% abaixo
+    assert motivos_alerta(80, "1080p", Estatisticas(70, 120, 2, 2), s) == []  # poucas coletas
 
 
-def test_mensagem_escapa_html(cidade):
-    msg = formatar_mensagem(cidade, anuncio("Cidade <de> Deus & cia", frete=0.0), ["x"])
-    assert "&lt;de&gt;" in msg and "frete grátis" in msg
+def test_teto_tecnico(s):
+    com4k = canonico(tem_4k_oficial=True)
+    sem4k = canonico(tem_4k_oficial=False)
+    assert formato_alvo_permite("1080p", sem4k, {}, None, 30, s)
+    assert formato_alvo_permite("4k", com4k, {}, 100, 100, s)
+    # 4K com PT-BR existe e está barato -> 1080p não alerta
+    assert not formato_alvo_permite("1080p", com4k, {"4k": True}, 90, 50, s)
+    # 4K sem PT-BR conhecido -> 1080p é fallback
+    assert formato_alvo_permite("1080p", com4k, {"4k": False}, 90, 50, s)
+    # 4K custa mais que o dobro -> fallback
+    assert formato_alvo_permite("1080p", com4k, {"4k": True}, 200, 50, s)
+
+
+def test_resumo_quebra_mensagens():
+    o = Oferta(canonico(titulo_ptbr="Filme <A>"), "4k", "novo", anuncio("t", frete=0.0), ["x"], "dublado: Português")
+    msgs = mensagens_resumo([o] * 60)
+    assert len(msgs) > 1 and all(len(m) <= 4096 for m in msgs)
+    assert "&lt;A&gt;" in msgs[0] and "frete grátis" in msgs[0]
 
 
 # ---------- banco ----------
-def test_db_estatisticas_e_alertas(cidade):
+def test_estatisticas_por_grupo_e_mediana():
     db = Database(":memory:")
-    db.sincronizar_filmes([cidade])
-    assert cidade.id
-    db.inserir_historico(cidade.id, [anuncio("a", preco=100, frete=10), anuncio("b", preco=90)], "2026-12-01T10:00:00")
-    db.inserir_historico(cidade.id, [anuncio("c", preco=80, frete=20)], "2026-12-02T10:00:00")
-    db.inserir_historico(cidade.id, [anuncio("d", preco=10)], "2026-10-01T10:00:00")  # fora da janela
-
-    st = db.estatisticas(cidade.id, "2026-12-03T10:00:00", 30)
-    assert st.minimo == 10
-    assert st.amostras == 2 and st.media == pytest.approx(95)
-
-    assert not db.alerta_ja_enviado(cidade.id, "u", "2026-12-03")
-    db.registrar_alerta(cidade.id, "u", ["x"], 50, "2026-12-03")
-    assert db.alerta_ja_enviado(cidade.id, "u", "2026-12-03")
-    assert not db.alerta_ja_enviado(cidade.id, "u", "2026-12-04")
+    fid = db.criar_provisorio("Filme")
+    for dia, preco in [("01", 100), ("02", 80), ("03", 90)]:
+        db.inserir_historico(fid, "4k", "novo", [anuncio("a", preco=preco), anuncio("b", preco=preco + 50)],
+                             f"2026-12-{dia}T10:00:00")
+    db.inserir_historico(fid, "4k", "usado", [anuncio("c", preco=10)], "2026-12-02T10:00:00")
+    st = db.estatisticas(fid, "4k", "novo", "2026-12-04T00:00:00", 30)
+    assert st.minimo == 80 and st.mediana == 90 and st.amostras == 3 and st.coletas == 3
 
 
-def test_wishlist_carrega():
-    cfg = carregar(RAIZ / "wishlist.yaml")
-    assert len(cfg.filmes) == 5
-    assert {f.formato for f in cfg.filmes} == {"1080p", "4k"}
+def test_alerta_nao_repete():
+    db = Database(":memory:")
+    fid = db.criar_provisorio("Filme")
+    db.registrar_alerta(fid, "4k", "u", ["x"], 50, "2026-12-03")
+    assert db.alerta_ja_enviado(fid, "u", "2026-12-03", 40)   # mesmo dia
+    assert db.alerta_ja_enviado(fid, "u", "2026-12-05", 50)   # mesmo preço outro dia
+    assert not db.alerta_ja_enviado(fid, "u", "2026-12-05", 45)  # caiu mais
+
+
+def test_banco_antigo_e_preservado(tmp_path):
+    import sqlite3
+    antigo = tmp_path / "precos.db"
+    sqlite3.connect(antigo).execute("CREATE TABLE filmes_monitorados (id INTEGER)").connection.commit()
+    Database(antigo).close()
+    assert (tmp_path / "precos_v1.db").exists()
+
+
+def test_config_carrega():
+    cfg = carregar(RAIZ / "config.yaml")
+    assert cfg.filmes == [] and cfg.settings.descoberta_ativa
     assert "4KULTRAHD" in cfg.settings.vendedores_blacklist

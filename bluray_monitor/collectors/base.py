@@ -34,6 +34,10 @@ class Coletor:
     def coletar(self, filme: Filme) -> List[Anuncio]:
         raise NotImplementedError
 
+    def descobrir(self) -> List[Anuncio]:
+        """Varredura geral da loja (sem lista de filmes)."""
+        return []
+
     def enriquecer(self, anuncios: List[Anuncio]) -> None:
         """Chamado só com anúncios aprovados no filtro (ex.: cálculo de frete)."""
 

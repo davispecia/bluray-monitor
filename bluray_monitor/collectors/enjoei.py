@@ -48,33 +48,51 @@ class EnjoeiColetor(Coletor):
         super().__init__(settings)
         self.nav = navegador
 
+    def _pagina(self, consulta: str, pagina: int = 1) -> List[Anuncio]:
+        url = f"https://www.enjoei.com.br/s?q={quote_plus(consulta)}"
+        if pagina > 1:
+            url += f"&page={pagina}"
+        page = self.nav.pagina()
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            try:
+                page.wait_for_selector('a[href*="/p/"]', timeout=12000)
+            except Exception:  # noqa: BLE001 - busca lenta ou sem resultados
+                log.debug("Enjoei: busca lenta ou sem resultados para '%s' p.%d", consulta, pagina)
+            page.mouse.wheel(0, 2500)
+            page.wait_for_timeout(1500)
+            itens = page.evaluate(JS_BUSCA)
+        finally:
+            page.close()
+        out = []
+        for it in itens:
+            preco = parse_preco(it["preco"])
+            if preco:
+                out.append(Anuncio(
+                    loja="Enjoei", titulo=it["titulo"], preco=preco, url=it["url"],
+                    frete=None,  # o Enjoei só mostra o frete no checkout
+                    condicao="usado",
+                ))
+        return out
+
     def coletar(self, filme: Filme) -> List[Anuncio]:
         anuncios: Dict[str, Anuncio] = {}
         for consulta in filme.consultas():
-            url = f"https://www.enjoei.com.br/s?q={quote_plus(consulta)}"
-            page = self.nav.pagina()
-            try:
-                page.goto(url, wait_until="domcontentloaded", timeout=45000)
-                try:
-                    page.wait_for_selector('a[href*="/p/"]', timeout=12000)
-                except Exception:  # noqa: BLE001 - busca sem resultados
-                    log.debug("Enjoei: busca lenta ou sem resultados para '%s'", consulta)
-                page.mouse.wheel(0, 2500)
-                page.wait_for_timeout(1500)
-                itens = page.evaluate(JS_BUSCA)
-            finally:
-                page.close()
-            for it in itens:
-                preco = parse_preco(it["preco"])
-                if not preco or it["url"] in anuncios:
-                    continue
-                anuncios[it["url"]] = Anuncio(
-                    loja="Enjoei",
-                    titulo=it["titulo"],
-                    preco=preco,
-                    url=it["url"],
-                    frete=None,  # o Enjoei só mostra o frete no checkout
-                    condicao="usado",
-                )
+            for a in self._pagina(consulta):
+                anuncios.setdefault(a.url, a)
             self.pausa()
         return list(anuncios.values())
+
+    def descobrir(self) -> List[Anuncio]:
+        vistos: Dict[str, Anuncio] = {}
+        for consulta in self.settings.descoberta_enjoei:
+            for pagina in range(1, self.settings.paginas_enjoei + 1):
+                itens = self._pagina(consulta, pagina)
+                novos = [a for a in itens if a.url not in vistos]
+                for a in novos:
+                    vistos[a.url] = a
+                log.info("[enjoei] '%s' p.%d: %d itens (%d novos)", consulta, pagina, len(itens), len(novos))
+                self.pausa()
+                if not novos:
+                    break
+        return list(vistos.values())

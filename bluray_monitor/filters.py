@@ -55,8 +55,8 @@ def formato_compativel(titulo_anuncio: str, formato: str) -> bool:
     return (tem_bd or tem_4k) and not so_dvd
 
 
-def motivo_descarte(anuncio: Anuncio, filme: Filme, s: Settings) -> Optional[str]:
-    """Retorna o motivo do descarte, ou None se o anúncio é válido."""
+def motivo_pirataria(anuncio: Anuncio, s: Settings, fora_de_catalogo: bool = False) -> Optional[str]:
+    """Regras que valem para qualquer anúncio: blacklist, termos suspeitos, estoque suspeito."""
     texto = f"{anuncio.titulo} {anuncio.observacao or ''}"
 
     vendedor = normalizar(anuncio.vendedor or "")
@@ -71,7 +71,7 @@ def motivo_descarte(anuncio: Anuncio, filme: Filme, s: Settings) -> Optional[str
             return f"termo suspeito: '{termo}'"
 
     if (
-        filme.fora_de_catalogo
+        fora_de_catalogo
         and anuncio.condicao == "novo"
         and anuncio.quantidade_disponivel is not None
         and anuncio.quantidade_disponivel > s.max_unidades_novo_fora_catalogo
@@ -81,10 +81,36 @@ def motivo_descarte(anuncio: Anuncio, filme: Filme, s: Settings) -> Optional[str
 
     if anuncio.preco <= 0:
         return "preço inválido"
+    return None
+
+
+def motivo_descarte_geral(anuncio: Anuncio, s: Settings) -> Optional[str]:
+    """Para anúncios da varredura geral (o filme ainda não é conhecido)."""
+    from .catalog.normalize import detectar_formato, eh_nao_filme
+
+    motivo = motivo_pirataria(anuncio, s)
+    if motivo:
+        return motivo
+    termo = eh_nao_filme(anuncio.titulo)
+    if termo:
+        return f"não é filme ('{termo}')"
+    if detectar_formato(anuncio.titulo) is None:
+        return "sem formato Blu-ray/4K no título"
+    if contem_termo(anuncio.titulo, "dvd") and not formato_compativel(anuncio.titulo, "1080p"):
+        return "DVD"
+    return None
+
+
+def motivo_descarte(anuncio: Anuncio, filme: Filme, s: Settings) -> Optional[str]:
+    """Para anúncios das buscas de prioridades (filme conhecido)."""
+    motivo = motivo_pirataria(anuncio, s, filme.fora_de_catalogo)
+    if motivo:
+        return motivo
 
     if anuncio.cadastrado:  # URL/ASIN escolhido a dedo: confia no título/formato
         return None
 
+    texto = f"{anuncio.titulo} {anuncio.observacao or ''}"
     for termo in filme.excluir:
         if contem_termo(texto, termo):
             return f"termo excluído para este filme: '{termo}'"

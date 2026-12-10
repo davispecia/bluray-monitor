@@ -1,62 +1,100 @@
-"""Regras de alerta e envio via Telegram."""
+"""Regras de "está barato" e envio via Telegram."""
 from __future__ import annotations
 
 import html
 import logging
 import os
-from typing import List
+from dataclasses import dataclass, field
+from typing import List, Optional
 
 import requests
 
 from .config import Settings
-from .db import Estatisticas
-from .models import Anuncio, Filme
+from .db import Estatisticas, FilmeCanonico
+from .models import Anuncio
 
 log = logging.getLogger(__name__)
+
+LIMITE_TELEGRAM = 3800
 
 
 def brl(v: float) -> str:
     return f"R$ {v:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
 
 
-def motivos_alerta(total: float, filme: Filme, stats: Estatisticas, s: Settings) -> List[str]:
-    """Lista de motivos que disparam alerta para um preço total (produto + frete)."""
+def motivos_alerta(total: float, formato: str, stats: Estatisticas, s: Settings,
+                   preco_alvo: Optional[float] = None) -> List[str]:
+    """Motivos que tornam este preço total (produto + frete) uma oportunidade."""
     motivos = []
-    if total <= filme.preco_alvo:
-        motivos.append(f"🎯 abaixo do preço-alvo ({brl(filme.preco_alvo)})")
-    if stats.minimo is not None and total <= stats.minimo:
-        motivos.append(f"📉 mínima histórica (anterior: {brl(stats.minimo)})")
+    if preco_alvo is not None and total <= preco_alvo:
+        motivos.append(f"🎯 abaixo do seu preço-alvo ({brl(preco_alvo)})")
+    teto = s.teto_barato.get(formato)
+    if teto is not None and total <= teto:
+        motivos.append(f"💸 faixa de oportunidade ({formato.upper()} até {brl(teto)})")
+    if stats.minimo is not None and stats.coletas >= s.min_coletas_minima and total < stats.minimo:
+        motivos.append(f"📉 nova mínima histórica (antes {brl(stats.minimo)})")
     if (
-        stats.media is not None
+        stats.mediana is not None
         and stats.amostras >= s.min_amostras_media
-        and total <= stats.media * (1 - s.queda_percentual_alerta / 100)
+        and total <= stats.mediana * (1 - s.queda_percentual_alerta / 100)
     ):
-        queda = (1 - total / stats.media) * 100
-        motivos.append(
-            f"🔻 {queda:.0f}% abaixo da média de {s.janela_media_dias} dias ({brl(stats.media)})"
-        )
+        queda = (1 - total / stats.mediana) * 100
+        motivos.append(f"🔻 {queda:.0f}% abaixo da mediana de {s.janela_media_dias} dias ({brl(stats.mediana)})")
     return motivos
 
 
-def formatar_mensagem(filme: Filme, a: Anuncio, motivos: List[str]) -> str:
+def formato_alvo_permite(formato: str, filme: FilmeCanonico, ptbr: dict, melhor_4k: Optional[float],
+                         total: float, s: Settings) -> bool:
+    """Teto técnico: com 4K oficial o alvo é o 4K; o 1080p só entra como fallback."""
+    if formato == "4k" or not filme.tem_4k_oficial:
+        return True
+    if s.fallback_1080p_se_4k_sem_ptbr and ptbr.get("4k") is not True:
+        return True  # nenhuma edição 4K com PT-BR conhecida
+    if melhor_4k is None or melhor_4k >= total * s.fallback_1080p_razao_preco:
+        return True  # 4K sumiu ou está muito mais caro
+    return False
+
+
+@dataclass
+class Oferta:
+    filme: FilmeCanonico
+    formato: str
+    condicao: str
+    anuncio: Anuncio
+    motivos: List[str]
+    idiomas: Optional[str] = None
+    peso: float = field(default=0.0)
+
+
+def _linha_oferta(o: Oferta) -> str:
     e = html.escape
-    frete = (
-        "frete grátis" if a.frete == 0
-        else f"frete {brl(a.frete)}" if a.frete is not None
-        else "frete a calcular"
-    )
-    linhas = [
-        f"<b>💿 {e(str(filme))}</b>",
-        f"<b>{brl(a.total)}</b> ({brl(a.preco)} + {frete}) — {e(a.loja)}",
-        *[e(m) for m in motivos],
-        "",
-        f"<i>{e(a.titulo[:200])}</i>",
+    a = o.anuncio
+    frete = (" + frete grátis" if a.frete == 0 else f" + {brl(a.frete)} frete" if a.frete
+             else " + frete a calcular")
+    fmt = "4K UHD" if o.formato == "4k" else "Blu-ray"
+    partes = [
+        f"💿 <b>{e(o.filme.nome)}</b> — {fmt}, {o.condicao}",
+        f"<b>{brl(a.total)}</b>{frete} · {e(a.loja)}",
+        e(" · ".join(o.motivos)),
     ]
-    detalhes = [x for x in (a.condicao, f"vendedor: {a.vendedor}" if a.vendedor else None) if x]
-    if detalhes:
-        linhas.append(e(" · ".join(detalhes)))
-    linhas.append(f'<a href="{e(a.url, quote=True)}">Abrir anúncio</a>')
-    return "\n".join(linhas)
+    if o.idiomas:
+        partes.append(f"🗣 {e(o.idiomas)}")
+    partes.append(f'<a href="{e(a.url, quote=True)}">abrir anúncio</a>')
+    return "\n".join(partes)
+
+
+def mensagens_resumo(ofertas: List[Oferta]) -> List[str]:
+    """Agrupa as ofertas em mensagens que cabem no limite do Telegram."""
+    msgs, atual = [], f"🔥 <b>{len(ofertas)} oferta(s) de Blu-ray</b>\n"
+    for o in ofertas:
+        bloco = "\n" + _linha_oferta(o) + "\n"
+        if len(atual) + len(bloco) > LIMITE_TELEGRAM:
+            msgs.append(atual)
+            atual = ""
+        atual += bloco
+    if atual.strip():
+        msgs.append(atual)
+    return msgs
 
 
 class Telegram:
@@ -75,12 +113,8 @@ class Telegram:
         try:
             r = requests.post(
                 f"https://api.telegram.org/bot{self.token}/sendMessage",
-                json={
-                    "chat_id": self.chat_id,
-                    "text": texto,
-                    "parse_mode": "HTML",
-                    "disable_web_page_preview": False,
-                },
+                json={"chat_id": self.chat_id, "text": texto, "parse_mode": "HTML",
+                      "disable_web_page_preview": True},
                 timeout=20,
             )
             if r.ok:

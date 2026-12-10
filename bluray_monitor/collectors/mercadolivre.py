@@ -66,38 +66,54 @@ class MercadoLivreColetor(Coletor):
         return r.json()
 
     # ---------- coleta ----------
-    def coletar(self, filme: Filme) -> List[Anuncio]:
+    def _item(self, it: dict) -> Optional[Anuncio]:
+        if it.get("currency_id", "BRL") != "BRL":
+            return None
+        seller = it.get("seller") or {}
+        gratis = bool((it.get("shipping") or {}).get("free_shipping"))
+        return Anuncio(
+            loja="Mercado Livre",
+            titulo=it.get("title", ""),
+            preco=float(it.get("price") or 0),
+            url=it.get("permalink") or f"https://produto.mercadolivre.com.br/{it['id']}",
+            frete=0.0 if gratis else None,
+            condicao={"new": "novo", "used": "usado"}.get(it.get("condition"), it.get("condition")),
+            vendedor=seller.get("nickname") or self._apelido(seller.get("id")),
+            quantidade_disponivel=it.get("available_quantity"),
+            extra={"item_id": it.get("id")},
+        )
+
+    def _buscar(self, consulta: str, offset: int = 0) -> Optional[List[Anuncio]]:
         self._autenticar()
         if self.bloqueado:
-            return []
+            return None
+        data = self._get("/sites/MLB/search", q=consulta, category=self.settings.mercadolivre_categoria,
+                         limit=50, offset=offset)
+        if not data:
+            return None
+        return [a for a in (self._item(it) for it in data.get("results", [])) if a]
+
+    def coletar(self, filme: Filme) -> List[Anuncio]:
         anuncios: Dict[str, Anuncio] = {}
         for consulta in filme.consultas():
-            data = self._get(
-                "/sites/MLB/search",
-                q=consulta,
-                category=self.settings.mercadolivre_categoria,
-                limit=50,
-            )
-            if not data:
+            itens = self._buscar(consulta)
+            if itens is None:
                 break
-            for it in data.get("results", []):
-                url = it.get("permalink") or f"https://produto.mercadolivre.com.br/{it['id']}"
-                if url in anuncios or it.get("currency_id", "BRL") != "BRL":
-                    continue
-                seller = it.get("seller") or {}
-                gratis = bool((it.get("shipping") or {}).get("free_shipping"))
-                anuncios[url] = Anuncio(
-                    loja="Mercado Livre",
-                    titulo=it.get("title", ""),
-                    preco=float(it.get("price") or 0),
-                    url=url,
-                    frete=0.0 if gratis else None,
-                    condicao={"new": "novo", "used": "usado"}.get(it.get("condition"), it.get("condition")),
-                    vendedor=seller.get("nickname") or self._apelido(seller.get("id")),
-                    quantidade_disponivel=it.get("available_quantity"),
-                    extra={"item_id": it.get("id")},
-                )
+            for a in itens:
+                anuncios.setdefault(a.url, a)
         return list(anuncios.values())
+
+    def descobrir(self) -> List[Anuncio]:
+        vistos: Dict[str, Anuncio] = {}
+        for consulta in self.settings.descoberta_mercadolivre:
+            for pagina in range(self.settings.paginas_mercadolivre):
+                itens = self._buscar(consulta, offset=pagina * 50)
+                if not itens:
+                    break
+                for a in itens:
+                    vistos.setdefault(a.url, a)
+                log.info("[mercadolivre] '%s' p.%d: %d itens", consulta, pagina + 1, len(itens))
+        return list(vistos.values())
 
     def _apelido(self, seller_id: Optional[int]) -> Optional[str]:
         if not seller_id:

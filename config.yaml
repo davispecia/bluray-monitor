@@ -1,0 +1,65 @@
+# Configuração do bluray-monitor
+# ---------------------------------------------------------------------------
+# O monitor varre TODAS as páginas de Blu-ray/4K das lojas, identifica cada filme
+# no catálogo canônico (TMDb/Wikidata) e guarda o histórico por filme, formato e
+# condição (novo/usado). Não precisa de lista de filmes.
+#
+# Todos os campos abaixo são opcionais: sem eles valem os padrões do código.
+# ---------------------------------------------------------------------------
+
+config:
+  # ---------- antipirataria ----------
+  vendedores_blacklist:
+    - 4KULTRAHD
+  termos_proibidos: [personalizado, personalizada, bd-r, bdr, bd r, menu oficial, box azul,
+                     printada, printado, gravado, réplica, replica, dvd-r, dvdr, midia virgem,
+                     capa apenas, somente a capa, só a capa, sem disco, apenas luva]
+  bloquear_4k_nao_oficial: true       # "4K" de filme sem 4K oficial = BD-R pirata (descarta)
+  max_unidades_novo_fora_catalogo: 10
+
+  # ---------- teto técnico ----------
+  # Filme com 4K oficial: o alvo é o 4K. O 1080p só alerta se nenhuma edição 4K conhecida
+  # tiver PT-BR, ou se o 4K mais barato custar N vezes o preço do 1080p.
+  fallback_1080p_se_4k_sem_ptbr: true
+  fallback_1080p_razao_preco: 2.0
+
+  # ---------- quando está barato ----------
+  teto_barato: {1080p: 35, 4k: 130}   # faixa de oportunidade absoluta (R$, produto + frete)
+  queda_percentual_alerta: 25         # % abaixo da mediana dos últimos N dias
+  janela_media_dias: 30
+  min_amostras_media: 3               # coletas mínimas para usar a mediana
+  min_coletas_minima: 3               # coletas mínimas para alertar "nova mínima histórica"
+  max_ofertas_por_execucao: 25
+
+  # ---------- varredura ----------
+  descoberta_amazon:
+    - {busca: blu-ray}
+    - {busca: blu-ray, ordem: price-asc-rank}
+    - {busca: blu-ray, ordem: date-desc-rank}
+    - {busca: 4k ultra hd}
+    - {busca: 4k ultra hd, ordem: price-asc-rank}
+  descoberta_enjoei: [blu-ray, bluray 4k, 4k uhd]
+  descoberta_mercadolivre: [blu-ray, 4k uhd blu-ray]
+  paginas_amazon: 10
+  paginas_enjoei: 8
+  paginas_mercadolivre: 10
+  detalhes_por_execucao: 20           # edições por execução com idiomas/dublagem/legendas lidos
+  max_resolucoes_externas: 300        # consultas ao TMDb/Wikidata por execução
+
+  # ---------- lojas / navegador ----------
+  mercadolivre_categoria: MLB1168     # Música, Filmes e Seriados
+  cambio_usd_brl_fallback: 5.50
+  delay_min_s: 2
+  delay_max_s: 6
+  headless: true                      # false abre o navegador (ajuda quando a Amazon pede CAPTCHA)
+
+# Prioridades (opcional): filmes com preço-alvo próprio e busca dedicada em cada execução.
+# Exemplo:
+# prioridades:
+#   - titulo_pt: Cidade de Deus
+#     titulo_original: City of God
+#     formato: 1080p
+#     preco_alvo: 70
+#     fora_de_catalogo: true
+#     amazon: [B0XXXXXXXX]   # ASIN; "global:ASIN" para amazon.com (com frete + impostos)
+prioridades: []

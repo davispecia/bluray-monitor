@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import logging
 import re
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
 
 from ..config import Settings
 from ..models import Anuncio, Filme
+from ..catalog.normalize import limpar_titulo
 from .base import Cambio, Coletor, Navegador, parse_preco
 
 log = logging.getLogger(__name__)
@@ -48,11 +49,62 @@ JS_BUSCA = """
   return {
     titulo: h2 ? (h2.getAttribute('aria-label') || h2.innerText).trim() : null,
     url: a ? a.href : null,
+    asin: el.getAttribute('data-asin'),
+    patrocinado: /patrocinado|sponsored/i.test(el.innerText.slice(0, 200)),
     preco: p ? p.innerText : null,
     texto: el.innerText,
   };
 })
 """
+
+JS_DETALHES = """
+() => {
+  const linhas = [];
+  document.querySelectorAll('#detailBullets_feature_div li, #productDetails_techSpec_section_1 tr, ' +
+    '#productDetails_detailBullets_sections1 tr, #productOverview_feature_div tr').forEach(
+    e => linhas.push(e.innerText.replace(/[\\u200e\\u200f]/g, '').replace(/\\s+/g, ' ').trim()));
+  const formato = (document.querySelector('#bylineInfo') || {}).innerText || '';
+  return {linhas, formato, titulo: (document.querySelector('#productTitle') || {}).innerText || '',
+          captcha: !!document.querySelector('form[action*="validateCaptcha"]')};
+}
+"""
+
+CAMPOS_DETALHE = {
+    "idioma": ("idioma", "language"),
+    "dublagens": ("dublado", "dubbed"),
+    "legendas": ("legendas", "subtitles"),
+    "estudio": ("estúdio", "estudio", "studio"),
+    "lancamento": ("data de lançamento", "release date"),
+    "discos": ("número de discos", "number of discs"),
+    "descontinuado": ("descontinuado pelo fabricante", "is discontinued by manufacturer"),
+}
+
+
+def parse_detalhes(linhas: List[str]) -> dict:
+    """Converte as linhas 'Rótulo : valor' da página do produto em campos da tabela edicoes."""
+    d: dict = {}
+    for linha in linhas:
+        linha = re.sub(r"[\u200e\u200f\xa0]", " ", linha)
+        if ":" not in linha:
+            continue
+        rotulo, _, valor = linha.partition(":")
+        rotulo = rotulo.strip().lower()
+        valor = valor.strip(" :\t")
+        for campo, nomes in CAMPOS_DETALHE.items():
+            if rotulo in nomes and valor:
+                d[campo] = valor
+    if "discos" in d:
+        m = re.search(r"\d+", d["discos"])
+        d["discos"] = int(m.group(0)) if m else None
+    if "descontinuado" in d:
+        d["descontinuado"] = 1 if d["descontinuado"].lower().startswith(("sim", "yes")) else 0
+    idiomas = " ".join(str(d.get(c, "")) for c in ("idioma", "dublagens", "legendas")).lower()
+    if any(c in d for c in ("idioma", "dublagens", "legendas")):
+        d["tem_ptbr"] = 1 if ("portugu" in idiomas) else 0
+    return d
+
+
+JS_CAPTCHA = "() => !!document.querySelector('form[action*=validateCaptcha]')"
 
 GRATIS_RE = re.compile(r"(frete|entrega)\s+gr[áa]tis|free\s+(shipping|delivery)", re.I)
 VALOR = r"(?:R\$|US\$|\$)\s?\d[\d.,]*"
@@ -97,7 +149,7 @@ class AmazonColetor(Coletor):
                 anuncios.append(a)
             self.pausa()
         if not filme.amazon and self.settings.amazon_busca_automatica:
-            anuncios.extend(self._busca(filme.consultas()[0]))
+            anuncios.extend(a for a in (self._busca(filme.consultas()[0]) or []) if not a.extra.get("sem_preco"))
             self.pausa()
         return anuncios
 
@@ -153,33 +205,89 @@ class AmazonColetor(Coletor):
             observacao=obs,
         )
 
-    def _busca(self, consulta: str) -> List[Anuncio]:
-        url = f"https://www.amazon.com.br/s?k={quote_plus(consulta)}&i=dvd"
+    def _busca(self, consulta: str, pagina: int = 1, ordem: Optional[str] = None,
+               dominio: str = "com.br") -> Optional[List[Anuncio]]:
+        """Uma página de busca. None = bloqueio (CAPTCHA)."""
+        cat = "dvd" if dominio == "com.br" else "movies-tv"
+        url = f"https://www.amazon.{dominio}/s?k={quote_plus(consulta)}&i={cat}&page={pagina}"
+        if ordem:
+            url += f"&s={ordem}"
         page = self.nav.pagina()
         try:
             page.goto(url, wait_until="domcontentloaded", timeout=45000)
             page.wait_for_timeout(2000)
+            if page.evaluate(JS_CAPTCHA):
+                log.warning("Amazon (%s) pediu CAPTCHA na busca; parando a varredura desta execução", dominio)
+                return None
             itens = page.evaluate(JS_BUSCA)
         finally:
             page.close()
+        loja = "Amazon BR" if dominio == "com.br" else "Amazon Global"
         anuncios = []
         for it in itens:
-            preco = parse_preco(it.get("preco"))
-            if not (it.get("url") and it.get("titulo") and preco):
+            if it.get("patrocinado"):
                 continue
-            url_limpa = re.sub(r"(/dp/[A-Z0-9]{10}).*", r"\1", it["url"])
+            preco = parse_preco(it.get("preco"))
+            if not (it.get("url") and it.get("titulo")):
+                continue
+            asin = it.get("asin") or (re.search(r"/dp/([A-Z0-9]{10})", it["url"]) or [None, None])[1]
+            url_limpa = f"https://www.amazon.{dominio}/dp/{asin}" if asin else it["url"]
             texto = it.get("texto") or ""
-            titulo = it["titulo"]
+            titulo = limpar_titulo(it["titulo"])
             # o formato costuma vir fora do título, como link do card ("Blu-ray", "4K Ultra HD", "DVD")
             fmt = FORMATO_CARD_RE.search(texto)
             if fmt and not FORMATO_CARD_RE.search(titulo):
                 titulo = f"{titulo} [{fmt.group(1)}]"
             anuncios.append(Anuncio(
-                loja="Amazon BR",
+                loja=loja,
                 titulo=titulo,
-                preco=preco,
+                preco=preco or 0.0,
                 frete=0.0 if GRATIS_RE.search(texto) else None,
                 url=url_limpa,
                 condicao="novo",
+                extra={"asin": asin, "sem_preco": not preco},
             ))
         return anuncios
+
+    def varrer(self, buscas: List[dict], paginas: int, dominio: str = "com.br") -> List[Anuncio]:
+        """Percorre várias páginas de várias buscas; para quando uma página não traz nada novo."""
+        vistos: Dict[str, Anuncio] = {}
+        for b in buscas:
+            dom = b.get("dominio", dominio)
+            for pagina in range(1, paginas + 1):
+                itens = self._busca(b["busca"], pagina, b.get("ordem"), dom)
+                if itens is None:
+                    return list(vistos.values())
+                novos = [a for a in itens if a.url not in vistos]
+                for a in novos:
+                    vistos[a.url] = a
+                log.info("[amazon.%s] '%s' p.%d: %d itens (%d novos)", dom, b["busca"], pagina,
+                         len(itens), len(novos))
+                self.pausa()
+                if not novos:
+                    break
+        return list(vistos.values())
+
+    def descobrir(self) -> List[Anuncio]:
+        anuncios = self.varrer(self.settings.descoberta_amazon, self.settings.paginas_amazon)
+        if self.cambio is not None:
+            usd = None
+            for a in anuncios:
+                if a.loja == "Amazon Global" and a.preco:
+                    usd = usd or self.cambio.usd_brl()
+                    a.preco = round(a.preco * usd, 2)
+        return [a for a in anuncios if not a.extra.get("sem_preco")]
+
+    def detalhar(self, url: str) -> Optional[dict]:
+        """Lê idiomas/dublagem/legendas/estúdio da página de uma edição."""
+        page = self.nav.pagina()
+        try:
+            page.goto(url, wait_until="domcontentloaded", timeout=45000)
+            page.wait_for_timeout(1500)
+            d = page.evaluate(JS_DETALHES)
+        finally:
+            page.close()
+        if d.get("captcha"):
+            log.warning("Amazon pediu CAPTCHA em %s", url)
+            return None
+        return parse_detalhes(d.get("linhas") or [])

@@ -11,7 +11,7 @@ class Filme:
 
     titulo_pt: str
     formato: str  # "1080p" ou "4k"
-    preco_alvo: float
+    preco_alvo: Optional[float] = None
     titulo_original: Optional[str] = None
     fora_de_catalogo: bool = False
     aliases: List[str] = field(default_factory=list)
@@ -19,6 +19,8 @@ class Filme:
     busca: Optional[str] = None
     amazon: List[str] = field(default_factory=list)
     id: Optional[int] = None
+    chave: Optional[str] = None
+    prioridade: bool = True  # False = filme achado pela descoberta
 
     def consultas(self) -> List[str]:
         """Termos de busca usados nas lojas (PT e título original)."""

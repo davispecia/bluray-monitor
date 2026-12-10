@@ -1,94 +1,194 @@
-"""Orquestra uma execução: coleta -> filtro -> histórico -> alertas."""
+"""Uma execução: coleta -> filtro -> catálogo canônico -> histórico -> ofertas no Telegram."""
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 from datetime import datetime
-from typing import Dict, List, Sequence
+from typing import Dict, List, Optional, Sequence, Tuple
 
-from .alerts import Telegram, brl, formatar_mensagem, motivos_alerta
+from .alerts import Oferta, Telegram, brl, formato_alvo_permite, mensagens_resumo, motivos_alerta
+from .catalog import chave_filme, detectar_formato
+from .catalog.normalize import selo_oficial
+from .catalog.resolver import Resolver
 from .collectors import AmazonColetor, Cambio, Coletor, EnjoeiColetor, MercadoLivreColetor, Navegador
-from .config import Config
+from .config import Config, Settings
 from .db import Database
-from .filters import motivo_descarte
-from .models import Anuncio
+from .filters import motivo_descarte, motivo_descarte_geral
+from .models import Anuncio, Filme
 
 log = logging.getLogger(__name__)
 
-LOJAS = ("mercadolivre", "amazon", "enjoei")
+LOJAS = ("amazon", "mercadolivre", "enjoei")  # Amazon primeiro: é a evidência de 4K oficial
 
 
-def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: bool = False) -> Dict[str, int]:
+def montar_coletores(s: Settings, lojas: Sequence[str], nav: Navegador) -> Dict[str, Coletor]:
+    c: Dict[str, Coletor] = {}
+    if "amazon" in lojas:
+        c["amazon"] = AmazonColetor(s, nav, Cambio(s.cambio_usd_brl_fallback))
+    if "mercadolivre" in lojas:
+        c["mercadolivre"] = MercadoLivreColetor(s)
+    if "enjoei" in lojas:
+        c["enjoei"] = EnjoeiColetor(s, nav)
+    return c
+
+
+def _condicao(a: Anuncio) -> str:
+    return "usado" if (a.condicao or "novo") not in ("novo", "new") else "novo"
+
+
+def _idiomas(row) -> Optional[str]:
+    if not row:
+        return None
+    partes = []
+    if row["dublagens"]:
+        partes.append(f"dublado: {row['dublagens']}")
+    if row["legendas"]:
+        partes.append(f"legendas: {row['legendas']}")
+    if not partes and row["idioma"]:
+        partes.append(f"idioma: {row['idioma']}")
+    return " · ".join(partes) or None
+
+
+def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: bool = False,
+             descoberta: Optional[bool] = None) -> Dict[str, int]:
     s = cfg.settings
     data_coleta = datetime.now().isoformat(timespec="seconds")
     hoje = data_coleta[:10]
-    db.sincronizar_filmes(cfg.filmes)
+    resolver = Resolver(db, s.max_resolucoes_externas)
+    resumo = defaultdict(int)
 
-    navegador = Navegador(s)
-    coletores: List[Coletor] = []
-    if "mercadolivre" in lojas:
-        coletores.append(MercadoLivreColetor(s))
-    if "amazon" in lojas:
-        coletores.append(AmazonColetor(s, navegador, Cambio(s.cambio_usd_brl_fallback)))
-    if "enjoei" in lojas:
-        coletores.append(EnjoeiColetor(s, navegador))
+    # prioridades (opcionais) viram filmes do catálogo canônico
+    prioridades: List[Tuple[Filme, int]] = []
+    for f in cfg.filmes:
+        fid = resolver.resolver(f.titulo_pt)
+        if fid is None:
+            continue
+        for nome in [f.titulo_original, *f.aliases]:
+            if nome:
+                resolver._alias(chave_filme(nome), fid)
+        prioridades.append((f, fid))
+    db.definir_prioridades((fid, f.preco_alvo, f.fora_de_catalogo) for f, fid in prioridades)
 
-    telegram = Telegram()
-    resumo = {"anuncios_validos": 0, "descartados": 0, "alertas": 0}
+    nav = Navegador(s)
+    coletores = montar_coletores(s, lojas, nav)
+    brutos: List[Tuple[Anuncio, Optional[int]]] = []
+    grupos: Dict[Tuple[int, str, str], List[Anuncio]] = defaultdict(list)
     try:
-        for filme in cfg.filmes:
-            stats = db.estatisticas(filme.id, data_coleta, s.janela_media_dias)
-            validos: List[Anuncio] = []
-            for c in coletores:
+        # ---------- coleta ----------
+        for nome in LOJAS:
+            c = coletores.get(nome)
+            if not c:
+                continue
+            for f, fid in prioridades:
                 try:
-                    brutos = c.coletar(filme)
-                except Exception:  # noqa: BLE001 - uma loja falhando não derruba as outras
-                    log.exception("[%s] falha coletando %s", c.nome, filme)
-                    continue
-                aceitos = []
-                for a in brutos:
-                    motivo = motivo_descarte(a, filme, s)
+                    aceitos = [a for a in c.coletar(f) if not motivo_descarte(a, f, s)]
+                    c.enriquecer(aceitos)
+                    brutos += [(a, fid) for a in aceitos]
+                except Exception:  # noqa: BLE001
+                    log.exception("[%s] falha na prioridade %s", nome, f)
+            if s.descoberta_ativa if descoberta is None else descoberta:
+                try:
+                    achados = c.descobrir()
+                except Exception:  # noqa: BLE001
+                    log.exception("[%s] falha na varredura", nome)
+                    achados = []
+                for a in achados:
+                    motivo = motivo_descarte_geral(a, s)
                     if motivo:
                         resumo["descartados"] += 1
-                        log.debug("[%s] descartado (%s): %s", c.nome, motivo, a.titulo)
+                        log.debug("[%s] descartado (%s): %s", nome, motivo, a.titulo)
                     else:
-                        aceitos.append(a)
-                try:
-                    c.enriquecer(aceitos)
-                except Exception:  # noqa: BLE001
-                    log.exception("[%s] falha ao enriquecer anúncios", c.nome)
-                log.info("[%s] %s: %d válidos de %d", c.nome, filme, len(aceitos), len(brutos))
-                validos.extend(aceitos)
+                        brutos.append((a, None))
+                log.info("[%s] varredura: %d anúncios", nome, len(achados))
 
-            # mesmo anúncio vindo de duas buscas: fica uma vez só
-            validos = list({a.url: a for a in validos}.values())
-            if not dry_run:
-                db.inserir_historico(filme.id, validos, data_coleta)
-            resumo["anuncios_validos"] += len(validos)
-
-            if not validos:
-                log.info("%s: nenhum anúncio válido", filme)
+        # ---------- catálogo canônico + regra antipirataria do 4K ----------
+        trava_4k = s.bloquear_4k_nao_oficial and db.catalogo_4k_pronto(s.min_catalogo_4k_para_bloquear)
+        if s.bloquear_4k_nao_oficial and not trava_4k:
+            log.warning("trava de 4K falso desligada: catálogo de 4K oficiais ainda vazio "
+                        "(rode: python -m bluray_monitor.catalog.sync --seed-4k)")
+        vistos = set()
+        for a, fid in brutos:
+            if a.url in vistos:
                 continue
-            validos.sort(key=lambda a: a.total)
-            log.info("%s: melhor preço %s (%s)", filme, brl(validos[0].total), validos[0].loja)
-
-            enviados = 0
-            for a in validos:
-                motivos = motivos_alerta(a.total, filme, stats, s)
-                if not motivos:
-                    break  # lista ordenada: os próximos são mais caros
-                if db.alerta_ja_enviado(filme.id, a.url, hoje):
+            vistos.add(a.url)
+            fmt = detectar_formato(a.titulo) or "1080p"
+            if fid is None:
+                fid = resolver.resolver(a.titulo)
+                if fid is None:
+                    resumo["descartados"] += 1
                     continue
-                msg = formatar_mensagem(filme, a, motivos)
-                if dry_run or not telegram.configurado:
-                    print("\n--- ALERTA ---\n" + msg)
-                elif telegram.enviar(msg):
-                    db.registrar_alerta(filme.id, a.url, motivos, a.total, hoje)
-                resumo["alertas"] += 1
-                enviados += 1
-                if enviados >= s.max_alertas_por_filme:
-                    break
-    finally:
-        navegador.fechar()
+            if a.loja.startswith("Amazon"):
+                ref = a.extra.get("asin") or a.url
+                db.registrar_edicao(fid, a.loja, ref, a.url, fmt, a.titulo)
+                db.marcar_4k(fid, a.loja) if fmt == "4k" else db.marcar_bluray(fid)
+            elif (fmt == "4k" and trava_4k and a.loja not in s.lojas_sem_bloqueio_4k
+                  and not selo_oficial(a.titulo) and not db.filme(fid).tem_4k_oficial):
+                resumo["4k_falso"] += 1
+                log.info("[%s] descartado (4K sem lançamento oficial = provável BD-R): %s", a.loja, a.titulo)
+                continue
+            grupos[(fid, fmt, _condicao(a))].append(a)
 
-    log.info("execução concluída: %s", resumo)
-    return resumo
+        # ---------- idiomas das edições (poucas por execução) ----------
+        amazon = coletores.get("amazon")
+        if amazon and s.detalhes_por_execucao:
+            for e in db.edicoes_sem_detalhe(s.detalhes_por_execucao):
+                d = amazon.detalhar(e["url"])
+                if d is None:
+                    break
+                db.salvar_detalhe_edicao(e["id"], d)
+                resumo["edicoes_detalhadas"] += 1
+                amazon.pausa()
+    finally:
+        nav.fechar()
+
+    # provisórios de execuções anteriores, com o que sobrou do orçamento de consultas
+    if resolver.orcamento:
+        resumo["provisorios_resolvidos"] = resolver.resolver_provisorios(resolver.orcamento)
+
+    # ---------- histórico + ofertas ----------
+    melhor_4k: Dict[int, float] = {}
+    for (fid, fmt, _), anuncios in grupos.items():
+        if fmt == "4k":
+            melhor_4k[fid] = min([melhor_4k.get(fid, float("inf"))] + [a.total for a in anuncios])
+
+    ofertas: List[Oferta] = []
+    for (fid, fmt, cond), anuncios in grupos.items():
+        anuncios.sort(key=lambda a: a.total)
+        stats = db.estatisticas(fid, fmt, cond, data_coleta, s.janela_media_dias)
+        if not dry_run:
+            db.inserir_historico(fid, fmt, cond, anuncios, data_coleta)
+        resumo["anuncios_validos"] += len(anuncios)
+        melhor = anuncios[0]
+        filme = db.filme(fid)
+        motivos = motivos_alerta(melhor.total, fmt, stats, s, filme.preco_alvo if filme.prioridade else None)
+        if not motivos:
+            continue
+        if not formato_alvo_permite(fmt, filme, db.ptbr_por_formato(fid), melhor_4k.get(fid), melhor.total, s):
+            continue
+        if db.alerta_ja_enviado(fid, melhor.url, hoje, melhor.total):
+            continue
+        ofertas.append(Oferta(filme, fmt, cond, melhor, motivos, _idiomas(db.idiomas(fid, fmt)),
+                              peso=len(motivos) * 1000 - melhor.total))
+
+    ofertas.sort(key=lambda o: o.peso, reverse=True)
+    ofertas = ofertas[: s.max_ofertas_por_execucao]
+    resumo["filmes"] = len({k[0] for k in grupos})
+    resumo["ofertas"] = len(ofertas)
+
+    if ofertas:
+        telegram = Telegram()
+        enviado = True
+        for msg in mensagens_resumo(ofertas):
+            if dry_run or not telegram.configurado:
+                print("\n" + msg)
+                enviado = False
+            else:
+                enviado = telegram.enviar(msg) and enviado
+        if enviado:
+            for o in ofertas:
+                db.registrar_alerta(o.filme.id, o.formato, o.anuncio.url, o.motivos, o.anuncio.total, hoje)
+        for o in ofertas[:5]:
+            log.info("oferta: %s %s %s (%s)", o.filme.nome, o.formato, brl(o.anuncio.total), o.anuncio.loja)
+
+    log.info("execução concluída: %s", dict(resumo))
+    return dict(resumo)
