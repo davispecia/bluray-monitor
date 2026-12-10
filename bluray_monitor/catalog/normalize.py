@@ -51,6 +51,19 @@ def selo_oficial(titulo: str) -> Optional[str]:
             return selo
     return None
 
+# nomes de edição (importados) que atrapalham a busca no TMDb
+EDICAO_RE = re.compile(
+    r"\b(\d+(st|nd|rd|th)\s+anniversary(\s+edition)?|anniversary\s+edition|"
+    r"(ultimate\s+)?collector'?s\s+edition|limited\s+edition|special\s+edition|deluxe\s+edition|"
+    r"steelbook\s+edition|director'?s\s+cut|theatrical\s+cut|extended\s+(edition|cut)|"
+    r"(4k\s+)?remaster(ed)?|mediabook|limitiertes?|iconart\s*\w*|iconic\s+moments|"
+    r"amazon\s+exclusive|exclusive|with\s+digital(\s+code)?|\+\s*digital(\s+code)?|"
+    r"paramount\s+pictures\s+home\s+entertainment|warner\s+bros\.?(\s+home\s+entertainment)?|"
+    r"universal\s+pictures(\s+home\s+entertainment)?|sony\s+pictures(\s+home\s+entertainment)?|"
+    r"lionsgate|walt\s+disney\s+studios(\s+home\s+entertainment)?)\b",
+    re.I,
+)
+
 PREFIXO_PATROCINADO = re.compile(r"^\s*an[uú]ncio patrocinado\s*[–-]\s*", re.I)
 
 
@@ -79,6 +92,7 @@ def _palavras_relevantes(titulo: str) -> List[str]:
     t = re.sub(r"\b\d+\s*discos?\b", " ", t, flags=re.I)
     t = re.sub(r"\bem (muito )?(bom|ótimo|otimo|perfeito|excelente) estado\b", " ", t, flags=re.I)
     t = re.sub(r"\b(19|20)\d\d\b", " ", t)
+    t = EDICAO_RE.sub(" ", t)
     saida = []
     for palavra in re.findall(r"[\wÀ-ÿ']+", t):
         n = normalizar(palavra).replace(" ", "")

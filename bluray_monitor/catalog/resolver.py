@@ -191,10 +191,8 @@ class Resolver:
 
     def consultar_externo(self, titulo: str) -> Optional[dict]:
         try:
-            if self.tmdb.ativo:
-                info = self.tmdb.buscar(titulo)
-                if info:
-                    return info
+            if self.tmdb.ativo:  # com TMDb, o Wikidata (lento) não compensa
+                return self.tmdb.buscar(titulo)
             return self.wikidata.buscar(titulo)
         except requests.RequestException as ex:
             log.warning("falha ao resolver '%s': %s", titulo, ex)
@@ -236,7 +234,7 @@ class Resolver:
         ok = 0
         for r in self.db.provisorios(limite):
             self.externas += 1
-            info = self.consultar_externo(r["titulo_ptbr"])
+            info = self.consultar_externo(titulo_exibicao(r["titulo_ptbr"]))
             if not info:
                 continue
             alvo = self.registrar_info(info)
