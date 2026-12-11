@@ -276,3 +276,7 @@ def test_painel_gera(tmp_path, s):
     assert len(linhas) == 1 and linhas[0]["p"] == 70.0 and linhas[0]["mn"] == 100.0 and linhas[0]["nc"] == 2
     html = painel.gerar(db, s, tmp_path / "painel.html").read_text()
     assert "/*DADOS*/null" not in html and "Matrix" in html
+
+
+def test_numero_do_titulo_nao_e_ano():
+    assert chave_filme("Blade Runner 2049 [Blu-ray]") != chave_filme("Blade Runner (1982) [Blu-ray]")

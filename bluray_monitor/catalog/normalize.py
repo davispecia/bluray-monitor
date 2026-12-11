@@ -91,7 +91,7 @@ def _palavras_relevantes(titulo: str) -> List[str]:
     t = re.sub(r"[\[(][^\])]*[\])]", " ", t)  # [Blu-ray], (importado), (4K UHD)...
     t = re.sub(r"\b\d+\s*discos?\b", " ", t, flags=re.I)
     t = re.sub(r"\bem (muito )?(bom|ótimo|otimo|perfeito|excelente) estado\b", " ", t, flags=re.I)
-    t = re.sub(r"\b(19|20)\d\d\b", " ", t)
+    t = re.sub(r"\b(19[0-9]\d|20[0-3]\d)\b", " ", t)  # anos; "2049" (Blade Runner) fica
     t = EDICAO_RE.sub(" ", t)
     saida = []
     for palavra in re.findall(r"[\wÀ-ÿ']+", t):
