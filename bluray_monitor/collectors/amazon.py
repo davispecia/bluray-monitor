@@ -8,7 +8,7 @@ from urllib.parse import quote_plus
 
 from ..config import Settings
 from ..models import Anuncio, Filme
-from ..catalog.normalize import limpar_titulo
+from ..catalog.normalize import chave_filme, detectar_formato, limpar_titulo
 from .base import Cambio, Coletor, Navegador, parse_preco
 
 log = logging.getLogger(__name__)
@@ -277,6 +277,32 @@ class AmazonColetor(Coletor):
                     usd = usd or self.cambio.usd_brl()
                     a.preco = round(a.preco * usd, 2)
         return [a for a in anuncios if not a.extra.get("sem_preco")]
+
+    def verificar_4k(self, titulos: List[str]) -> Optional[bool]:
+        """Procura o filme em 4K na Amazon (EUA e BR). `titulos`: original primeiro, depois PT-BR. True = achou edição 4K do mesmo filme;
+        False = não achou; None = bloqueio (CAPTCHA)."""
+        from rapidfuzz import fuzz
+        alvos = {chave_filme(t) for t in titulos if t and len(chave_filme(t)) >= 2}
+        if not alvos:
+            return False
+        num = lambda c: set(re.findall(r"\d+", c))
+        nomes = [t for t in titulos if t]
+        # EUA com o título original; BR com o título em português (se houver outro)
+        consultas = {"com": nomes[0], "com.br": nomes[1] if len(nomes) > 1 else nomes[0]}
+        for dominio, consulta in consultas.items():
+            itens = self._busca(f"{consulta} 4K", 1, None, dominio)
+            if itens is None:
+                return None
+            for a in itens:
+                if detectar_formato(a.titulo) != "4k":
+                    continue
+                c = chave_filme(a.titulo)
+                for alvo in alvos:
+                    if num(c) == num(alvo) and fuzz.token_set_ratio(c, alvo) >= 90:
+                        log.info("4K confirmado na Amazon (%s): %s", dominio, a.titulo)
+                        return True
+            self.pausa()
+        return False
 
     def detalhar(self, url: str) -> Optional[dict]:
         """Lê idiomas/dublagem/legendas/estúdio da página de uma edição."""

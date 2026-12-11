@@ -8,7 +8,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 from .alerts import Oferta, Telegram, brl, formato_alvo_permite, mensagens_resumo, motivos_alerta
 from .catalog import chave_filme, detectar_formato
-from .catalog.normalize import selo_oficial
+from .catalog.normalize import selo_oficial, titulo_exibicao
 from .catalog.resolver import Resolver
 from .collectors import AmazonColetor, Cambio, Coletor, EnjoeiColetor, MercadoLivreColetor, Navegador
 from .config import Config, Settings
@@ -107,6 +107,8 @@ def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: b
             log.warning("trava de 4K falso desligada: catálogo de 4K oficiais ainda vazio "
                         "(rode: python -m bluray_monitor.catalog.sync --seed-4k)")
         vistos = set()
+        a_verificar = defaultdict(list)
+        amazon_bloqueada = False
         for a, fid in brutos:
             if a.url in vistos:
                 continue
@@ -123,13 +125,37 @@ def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: b
                 db.marcar_4k(fid, a.loja) if fmt == "4k" else db.marcar_bluray(fid)
             elif (fmt == "4k" and trava_4k and a.loja not in s.lojas_sem_bloqueio_4k
                   and not selo_oficial(a.titulo) and not db.filme(fid).tem_4k_oficial):
-                resumo["4k_falso"] += 1
-                log.info("[%s] descartado (4K sem lançamento oficial = provável BD-R): %s", a.loja, a.titulo)
+                a_verificar[fid].append(a)
                 continue
             grupos[(fid, fmt, _condicao(a))].append(a)
 
-        # ---------- idiomas das edições (poucas por execução) ----------
+        # ---------- 4K fora do catálogo: confere na Amazon antes de descartar ----------
+        # o catálogo de 4K não é completo; "não está no catálogo" não prova que é BD-R
         amazon = coletores.get("amazon")
+        verificados = 0
+        for fid, anuncios in a_verificar.items():
+            ok = db.verificacao_4k(fid)
+            if ok is None and amazon and not amazon_bloqueada and verificados < s.verificacoes_4k_por_execucao:
+                f = db.filme(fid)
+                verificados += 1
+                ok = amazon.verificar_4k([f.titulo_original, f.titulo_ptbr] + [titulo_exibicao(x.titulo) for x in anuncios[:1]])
+                if ok is None:
+                    amazon_bloqueada = True
+                else:
+                    db.salvar_verificacao_4k(fid, ok)
+            if ok:
+                for a in anuncios:
+                    grupos[(fid, "4k", _condicao(a))].append(a)
+            elif ok is False:
+                for a in anuncios:
+                    resumo["4k_falso"] += 1
+                    log.info("[%s] descartado (4K sem lançamento oficial = provável BD-R): %s", a.loja, a.titulo)
+            else:
+                resumo["4k_pendente"] += len(anuncios)
+                for a in anuncios:
+                    log.info("[%s] 4K ainda não verificado, fica para a próxima: %s", a.loja, a.titulo)
+
+        # ---------- idiomas das edições (poucas por execução) ----------
         if amazon and s.detalhes_por_execucao:
             for e in db.edicoes_sem_detalhe(s.detalhes_por_execucao):
                 d = amazon.detalhar(e["url"])

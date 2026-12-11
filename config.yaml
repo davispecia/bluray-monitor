@@ -44,6 +44,7 @@ config:
   paginas_enjoei: 8
   paginas_mercadolivre: 10
   detalhes_por_execucao: 20           # edições por execução com idiomas/dublagem/legendas lidos
+  verificacoes_4k_por_execucao: 15    # 4K fora do catálogo conferidos na Amazon antes de descartar
   max_resolucoes_externas: 300        # consultas ao TMDb/Wikidata por execução
 
   # ---------- lojas / navegador ----------

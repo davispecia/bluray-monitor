@@ -91,6 +91,13 @@ CREATE TABLE IF NOT EXISTS alertas_enviados (
     enviado_em  TEXT    NOT NULL,
     UNIQUE (filme_id, url, data_alerta)
 );
+
+-- 4K de marketplace sem confirmação no catálogo: resultado da checagem na Amazon
+CREATE TABLE IF NOT EXISTS verificacoes_4k (
+    filme_id      INTEGER PRIMARY KEY REFERENCES catalogo_canonico(id),
+    tem_4k        INTEGER NOT NULL,
+    verificado_em TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
 """
 
 
@@ -203,6 +210,22 @@ class Database:
             "SELECT COUNT(*) FROM catalogo_canonico WHERE tem_4k_oficial = 1"
         ).fetchone()[0] >= minimo
 
+    def verificacao_4k(self, filme_id: int, validade_dias: int = 30) -> Optional[bool]:
+        """Resultado recente da checagem de 4K (None = nunca checado ou vencido)."""
+        r = self.conn.execute(
+            "SELECT tem_4k FROM verificacoes_4k WHERE filme_id = ? AND verificado_em >= datetime('now','localtime',?)",
+            (filme_id, f"-{validade_dias} days"),
+        ).fetchone()
+        return None if r is None else bool(r[0])
+
+    def salvar_verificacao_4k(self, filme_id: int, tem_4k: bool) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO verificacoes_4k (filme_id, tem_4k, verificado_em) "
+                "VALUES (?, ?, datetime('now','localtime'))", (filme_id, int(tem_4k)))
+        if tem_4k:
+            self.marcar_4k(filme_id, "verificação Amazon")
+
     def marcar_bluray(self, filme_id: int) -> None:
         with self.conn:
             self.conn.execute("UPDATE catalogo_canonico SET tem_bluray_oficial = 1 WHERE id = ?", (filme_id,))
@@ -223,6 +246,7 @@ class Database:
                     "fora_de_catalogo = MAX(fora_de_catalogo, ?) WHERE id = ?",
                     (old["preco_alvo"], old["fora_de_catalogo"], para),
                 )
+            self.conn.execute("DELETE FROM verificacoes_4k WHERE filme_id = ?", (de,))
             self.conn.execute("DELETE FROM catalogo_canonico WHERE id = ?", (de,))
 
     def filme(self, filme_id: int) -> FilmeCanonico:

@@ -43,6 +43,7 @@ class Settings:
     # catálogo canônico
     max_resolucoes_externas: int = 300       # consultas TMDb/Wikidata por execução
     detalhes_por_execucao: int = 20          # páginas de edição lidas (idiomas) por execução
+    verificacoes_4k_por_execucao: int = 15   # 4K de marketplace fora do catálogo conferidos na Amazon
     seed_4k_buscas: List[Dict[str, str]] = field(default_factory=lambda: [
         {"busca": "4k ultra hd", "dominio": "com"},
         {"busca": "4k uhd blu-ray", "dominio": "com", "ordem": "date-desc-rank"},

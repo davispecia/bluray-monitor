@@ -237,3 +237,16 @@ def test_config_carrega():
     cfg = carregar(RAIZ / "config.yaml")
     assert cfg.filmes == [] and cfg.settings.descoberta_ativa
     assert "4KULTRAHD" in cfg.settings.vendedores_blacklist
+
+
+def test_verificacao_4k_cache(tmp_path):
+    from bluray_monitor.db import Database
+    db = Database(str(tmp_path / "v.db"))
+    fid = db.criar_provisorio("Força Sinistra")
+    assert db.verificacao_4k(fid) is None
+    db.salvar_verificacao_4k(fid, False)
+    assert db.verificacao_4k(fid) is False
+    assert not db.filme(fid).tem_4k_oficial
+    db.salvar_verificacao_4k(fid, True)
+    assert db.verificacao_4k(fid) is True
+    assert db.filme(fid).tem_4k_oficial
