@@ -298,7 +298,8 @@ class AmazonColetor(Coletor):
                     continue
                 c = chave_filme(a.titulo)
                 for alvo in alvos:
-                    if num(c) == num(alvo) and fuzz.token_set_ratio(c, alvo) >= 90:
+                    # token_sort (não token_set): "mary poppins" não pode casar com "mary poppins returns"
+                    if num(c) == num(alvo) and fuzz.token_sort_ratio(c, alvo) >= 90:
                         log.info("4K confirmado na Amazon (%s): %s", dominio, a.titulo)
                         return True
             self.pausa()
