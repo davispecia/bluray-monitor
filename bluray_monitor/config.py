@@ -62,7 +62,7 @@ class Settings:
     fallback_1080p_razao_preco: float = 2.0  # 1080p alerta se o 4K mais barato custar >= 2x
 
     # alertas
-    teto_barato: Dict[str, float] = field(default_factory=lambda: {"1080p": 35.0, "4k": 130.0})
+    teto_barato: Dict[str, float] = field(default_factory=lambda: {"1080p": 25.0, "4k": 100.0})
     queda_percentual_alerta: float = 25.0    # abaixo da mediana dos últimos N dias
     janela_media_dias: int = 30
     min_amostras_media: int = 3

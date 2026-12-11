@@ -144,6 +144,7 @@ def _schema_antigo(caminho: Path) -> bool:
 
 class Database:
     def __init__(self, caminho: Union[str, Path]):
+        self.caminho = None if str(caminho) == ":memory:" else Path(caminho)
         if str(caminho) != ":memory:":
             caminho = Path(caminho)
             caminho.parent.mkdir(parents=True, exist_ok=True)

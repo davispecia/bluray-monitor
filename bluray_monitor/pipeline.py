@@ -9,6 +9,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 from .alerts import Oferta, Telegram, brl, formato_alvo_permite, mensagens_resumo, motivos_alerta
 from .catalog import chave_filme, detectar_formato
 from .catalog.normalize import selo_oficial, titulo_exibicao
+from . import painel
 from .catalog.resolver import Resolver
 from .collectors import AmazonColetor, Cambio, Coletor, EnjoeiColetor, MercadoLivreColetor, Navegador
 from .config import Config, Settings
@@ -47,6 +48,23 @@ def _idiomas(row) -> Optional[str]:
     if not partes and row["idioma"]:
         partes.append(f"idioma: {row['idioma']}")
     return " · ".join(partes) or None
+
+
+def _peso(motivos: List[str], total: float, teto: Optional[float]) -> float:
+    """Mais motivos primeiro; depois, o quanto está abaixo do teto do formato (comparável entre 4K e 1080p)."""
+    return len(motivos) * 10 + (1 - total / teto if teto else 0)
+
+
+def _intercalar(ofertas: List[Oferta], limite: int) -> List[Oferta]:
+    """Alterna 4K e Blu-ray, para os Blu-rays de R$ 15 não ocuparem todas as vagas."""
+    filas = {f: sorted((o for o in ofertas if o.formato == f), key=lambda o: o.peso, reverse=True)
+             for f in ("4k", "1080p")}
+    out: List[Oferta] = []
+    while len(out) < limite and any(filas.values()):
+        for f in ("4k", "1080p"):
+            if filas[f] and len(out) < limite:
+                out.append(filas[f].pop(0))
+    return out
 
 
 def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: bool = False,
@@ -194,10 +212,9 @@ def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: b
         if db.alerta_ja_enviado(fid, melhor.url, hoje, melhor.total):
             continue
         ofertas.append(Oferta(filme, fmt, cond, melhor, motivos, _idiomas(db.idiomas(fid, fmt)),
-                              peso=len(motivos) * 1000 - melhor.total))
+                              peso=_peso(motivos, melhor.total, s.teto_barato.get(fmt))))
 
-    ofertas.sort(key=lambda o: o.peso, reverse=True)
-    ofertas = ofertas[: s.max_ofertas_por_execucao]
+    ofertas = _intercalar(ofertas, s.max_ofertas_por_execucao)
     resumo["filmes"] = len({k[0] for k in grupos})
     resumo["ofertas"] = len(ofertas)
 
@@ -215,6 +232,12 @@ def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: b
                 db.registrar_alerta(o.filme.id, o.formato, o.anuncio.url, o.motivos, o.anuncio.total, hoje)
         for o in ofertas[:5]:
             log.info("oferta: %s %s %s (%s)", o.filme.nome, o.formato, brl(o.anuncio.total), o.anuncio.loja)
+
+    if not dry_run and db.caminho:
+        try:
+            log.info("painel atualizado: %s", painel.gerar(db, s, db.caminho.with_name("painel.html")))
+        except Exception:  # o painel nunca pode derrubar a coleta
+            log.exception("falha ao gerar o painel")
 
     log.info("execução concluída: %s", dict(resumo))
     return dict(resumo)

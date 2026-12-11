@@ -8,3 +8,4 @@ data/*.db-*
 logs/*
 !logs/.gitkeep
 !data/.gitkeep
+data/painel.html

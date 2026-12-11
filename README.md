@@ -12,7 +12,7 @@ Monitora o preço de **todos os Blu-rays originais (1080p e 4K UHD)** à venda n
 6. **Idiomas:** para cada edição da Amazon lê **idioma, dublagens, legendas, estúdio, data, nº de discos e se foi descontinuada**. Isso aparece no alerta e entra na regra do teto técnico.
 7. **Histórico** por `(filme, formato, condição)`, separando novo e usado, com preço + frete.
 8. **Alertas:** um resumo no Telegram com as melhores ofertas quando o preço:
-   - entra na **faixa de oportunidade**: 1080p ≤ R$ 35 ou 4K ≤ R$ 130, **ou**
+   - entra na **faixa de oportunidade**: 1080p ≤ R$ 25 ou 4K ≤ R$ 100, **ou**
    - bate uma **nova mínima histórica** (depois de 3 coletas), **ou**
    - fica **≥ 25% abaixo da mediana dos últimos 30 dias** daquele filme/formato/condição.
 
@@ -69,6 +69,7 @@ A busca da API responde **403 sem autenticação**. Crie um app em <https://deve
 ```bash
 .venv/bin/python -m bluray_monitor run                   # varre, grava o histórico, manda ofertas
 .venv/bin/python -m bluray_monitor run --dry-run         # não grava histórico nem envia
+.venv/bin/python -m bluray_monitor painel                # abre o painel no navegador
 .venv/bin/python -m bluray_monitor -v run --dry-run      # mostra cada descarte e o motivo
 .venv/bin/python -m bluray_monitor catalogo              # filmes, menor preço 4K/BD e PT-BR
 .venv/bin/python -m bluray_monitor catalogo --4k iluminado
@@ -77,13 +78,21 @@ A busca da API responde **403 sem autenticação**. Crie um app em <https://deve
 
 Logs em `logs/monitor.log`; banco em `data/precos.db`.
 
+### Painel
+
+Cada coleta refaz `data/painel.html`: uma página que abre direto no navegador (sem servidor) com o
+menor preço atual de cada filme/formato/condição. Dá para buscar pelo título (PT ou original), filtrar
+por 4K UHD/Blu-ray, novo/usado, loja, "só com PT-BR confirmado", "só oportunidades" e preço máximo, e
+ordenar por qualquer coluna (preço, % contra a mediana de 30 dias, mínima anterior...). Clicar numa
+linha mostra o histórico, idiomas e os outros anúncios daquela coleta.
+
 ## Configuração (`config.yaml`)
 
 Tudo é opcional. Principais chaves:
 
 | chave | padrão | o que faz |
 |---|---|---|
-| `teto_barato` | `{1080p: 35, 4k: 130}` | faixa de oportunidade absoluta |
+| `teto_barato` | `{1080p: 25, 4k: 100}` | faixa de oportunidade absoluta |
 | `queda_percentual_alerta` | 25 | % abaixo da mediana de 30 dias |
 | `min_coletas_minima` / `min_amostras_media` | 3 | coletas antes de usar mínima/mediana |
 | `max_ofertas_por_execucao` | 25 | tamanho do resumo no Telegram |

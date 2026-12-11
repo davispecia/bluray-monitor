@@ -1,4 +1,4 @@
-"""CLI: python -m bluray_monitor {run,catalogo,historico,testar-telegram}"""
+"""CLI: python -m bluray_monitor {run,painel,catalogo,historico,testar-telegram}"""
 from __future__ import annotations
 
 import argparse
@@ -60,6 +60,9 @@ def main(argv=None) -> int:
     hist.add_argument("termo")
     hist.add_argument("-n", type=int, default=30)
 
+    pn = sub.add_parser("painel", help="gera data/painel.html (busca, filtros, ordenação) e abre no navegador")
+    pn.add_argument("--nao-abrir", action="store_true")
+
     sub.add_parser("testar-telegram", help="envia uma mensagem de teste")
 
     args = p.parse_args(argv)
@@ -84,6 +87,16 @@ def main(argv=None) -> int:
             for r in rows:
                 print(f"{r['data_coleta']}  {brl(r['total']):>12}  {r['formato']:<5} {r['condicao']:<5} "
                       f"{r['loja']:<13} {r['titulo_anuncio'][:60]}")
+            return 0
+
+        if cmd == "painel":
+            from . import painel
+            destino = painel.gerar(db, config_mod.carregar(Path(args.config)).settings,
+                                   Path(args.db).with_name("painel.html"))
+            print(f"painel: {destino}")
+            if not args.nao_abrir:
+                import webbrowser
+                webbrowser.open(destino.resolve().as_uri())
             return 0
 
         if cmd == "catalogo":

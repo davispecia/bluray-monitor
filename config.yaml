@@ -24,7 +24,7 @@ config:
   fallback_1080p_razao_preco: 2.0
 
   # ---------- quando está barato ----------
-  teto_barato: {1080p: 35, 4k: 130}   # faixa de oportunidade absoluta (R$, produto + frete)
+  teto_barato: {1080p: 25, 4k: 100}   # faixa de oportunidade absoluta (R$, produto + frete)
   queda_percentual_alerta: 25         # % abaixo da mediana dos últimos N dias
   janela_media_dias: 30
   min_amostras_media: 3               # coletas mínimas para usar a mediana
