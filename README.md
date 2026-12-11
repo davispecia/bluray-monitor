@@ -5,12 +5,13 @@ Monitora o preço de **todos os Blu-rays originais (1080p e 4K UHD)** à venda n
 ## Como funciona
 
 1. **Varredura:** a cada execução percorre várias páginas de busca de Blu-ray e 4K na Amazon BR, no Mercado Livre e no Enjoei.
+   Como a busca genérica só alcança as primeiras páginas de cada loja, há também um **rodízio por título**: a cada execução, os filmes do catálogo há mais tempo sem busca são procurados pelo nome em cada loja (`buscas_por_titulo`).
 2. **Antipirataria:** descarta termos como *personalizado, bd-r, bdr, menu oficial, box azul, printada*, vendedores na blacklist (ex.: `4KULTRAHD`), estoque "novo" suspeito e itens que não são filme (TVs, players, cases).
 3. **Catálogo canônico (fonte da verdade):** cada anúncio é limpo (sem "blu-ray", "lacrado", "dublado", "luva", "steelbook"...) e ligado a um filme no TMDb ou no Wikidata, com título PT-BR, título original, ano e IDs. Título em português e em inglês caem no mesmo filme. Os títulos são comparados por semelhança com o rapidfuzz, que agrupa variações de digitação sem misturar continuações ("Toy Story 2" ≠ "Toy Story 3").
 4. **Trava de 4K falso:** um "4K" no Mercado Livre ou no Enjoei para um filme **sem 4K oficial** é descartado como BD-R pirata (ex.: *Sangue Negro*, *Millennium*, *Estrada para Perdição*). Edições de selos especializados (Criterion, Arrow, Kino...) passam.
 5. **Teto técnico:** filme com 4K oficial tem o **4K como alvo**. O 1080p só alerta se nenhuma edição 4K conhecida tiver PT-BR, ou se o 4K custar o dobro. Filme sem 4K tem o 1080p como teto definitivo.
 6. **Idiomas:** para cada edição da Amazon lê **idioma, dublagens, legendas, estúdio, data, nº de discos e se foi descontinuada**. Isso aparece no alerta e entra na regra do teto técnico.
-7. **Histórico** por `(filme, formato, condição)`, separando novo e usado, com preço + frete.
+7. **Histórico** por `(filme, formato, condição)`, separando novo e usado, com **preço + frete**. Na Amazon, cada edição de um resultado de busca (DVD, Blu-ray, 4K) é lida separadamente, com o preço e a entrega dela. No Enjoei o frete só aparece no checkout, então soma-se uma estimativa (`frete_estimado_enjoei`, R$ 20).
 8. **Alertas:** um resumo no Telegram com as melhores ofertas quando o preço:
    - entra na **faixa de oportunidade**: 1080p ≤ R$ 25 ou 4K ≤ R$ 100, **ou**
    - bate uma **nova mínima histórica** (depois de 3 coletas), **ou**
@@ -36,7 +37,13 @@ cp .env.example .env   # preencha as variáveis (veja abaixo)
 .venv/bin/python -m bluray_monitor.catalog.sync --seed-4k
 ```
 
-Varre as buscas de 4K UHD da Amazon EUA e Brasil (varejo oficial) e marca esses filmes com `tem_4k_oficial`. Com o TMDb configurado, as datas de lançamento físico do TMDb também contam. **A trava de 4K falso só liga depois que o catálogo tiver pelo menos 300 filmes 4K** (`min_catalogo_4k_para_bloquear`). Antes disso ela descartaria 4K legítimos.
+Depois, importe os filmes mais conhecidos e mais bem avaliados do TMDb (precisa de `TMDB_API_KEY`), para o rodízio procurá-los nas lojas:
+
+```bash
+.venv/bin/python -m bluray_monitor.catalog.sync --seed-tmdb
+```
+
+O `--seed-4k` varre as buscas de 4K UHD da Amazon EUA e Brasil (varejo oficial) e marca esses filmes com `tem_4k_oficial`. Com o TMDb configurado, as datas de lançamento físico do TMDb também contam. **A trava de 4K falso só liga depois que o catálogo tiver pelo menos 300 filmes 4K** (`min_catalogo_4k_para_bloquear`). Antes disso ela descartaria 4K legítimos.
 
 Outros comandos do catálogo:
 
@@ -99,7 +106,9 @@ Tudo é opcional. Principais chaves:
 | `bloquear_4k_nao_oficial` | true | trava de 4K falso |
 | `fallback_1080p_se_4k_sem_ptbr` / `fallback_1080p_razao_preco` | true / 2.0 | teto técnico |
 | `descoberta_amazon`, `descoberta_enjoei`, `descoberta_mercadolivre` | — | buscas da varredura |
-| `paginas_amazon`, `paginas_enjoei`, `paginas_mercadolivre` | 10 / 8 / 10 | páginas por busca |
+| `paginas_amazon`, `paginas_enjoei`, `paginas_mercadolivre` | 10 / 20 / 10 | páginas por busca |
+| `buscas_por_titulo` | amazon 60, enjoei 100, mercadolivre 60 | filmes do catálogo buscados pelo nome por execução |
+| `frete_estimado_enjoei` | 20 | frete somado aos anúncios do Enjoei |
 | `detalhes_por_execucao` | 20 | edições com idiomas lidos por execução |
 | `prioridades` | `[]` | filmes com preço-alvo e busca dedicada (opcional) |
 
@@ -137,7 +146,7 @@ Filmes que nem o TMDb nem o Wikidata reconhecem entram como **provisórios** e c
 
 - **blu-ray.com não é usado.** O `robots.txt` do site proíbe robôs na busca e bloqueia agentes de IA. O flatpanelshd fica atrás de uma proteção anti-robô. A lista de 4K oficiais vem de varejo oficial (Amazon) e do TMDb, então pode faltar algum título raro. Edições de selos especializados passam pela trava de 4K mesmo assim.
 - Idiomas só existem para edições vistas na Amazon. Mercado Livre e Enjoei não informam de forma estruturada.
-- O Enjoei não mostra o frete na busca ("frete a calcular").
+- O Enjoei só mostra o frete no checkout (depende do CEP): o preço inclui uma estimativa.
 - Amazon e Enjoei mudam o HTML com frequência. Se um coletor parar de trazer resultados, rode `-v run --dry-run` e ajuste os seletores em `bluray_monitor/collectors/`.
 
 ## Testes
