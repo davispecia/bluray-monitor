@@ -200,6 +200,12 @@ def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: b
             if ok:
                 for a in anuncios:
                     grupos[(fid, "4k", _condicao(a))].append(a)
+            elif ok is False and not db.filme(fid).resolvido:
+                # título que não virou filme do TMDb (coleções, "duna + duna 2"...): a checagem pelo nome
+                # não é confiável; grava o preço, mas sem alerta (o painel mostra "4K?")
+                for a in anuncios:
+                    grupos[(fid, "4k", _condicao(a))].append(a)
+                resumo["4k_nao_confirmado"] += len(anuncios)
             elif ok is False:
                 for a in anuncios:
                     resumo["4k_falso"] += 1
@@ -243,6 +249,9 @@ def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: b
         motivos = motivos_alerta(melhor.total, fmt, stats, s, filme.preco_alvo if filme.prioridade else None)
         if not motivos:
             continue
+        if fmt == "4k" and trava_4k and not filme.tem_4k_oficial and not selo_oficial(melhor.titulo) \
+                and melhor.loja not in s.lojas_sem_bloqueio_4k:
+            continue  # 4K não confirmado: fica no histórico/painel, mas não vira alerta
         if not formato_alvo_permite(fmt, filme, db.ptbr_por_formato(fid), melhor_4k.get(fid), melhor.total, s):
             continue
         if db.alerta_ja_enviado(fid, melhor.url, hoje, melhor.total):
