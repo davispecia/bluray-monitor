@@ -171,9 +171,9 @@ def test_formato_e_titulo(cidade, s):
 # ---------- alertas ----------
 def test_motivos(s):
     vazio = Estatisticas(None, None, 0, 0)
-    assert len(motivos_alerta(35, "1080p", vazio, s)) == 1          # faixa de oportunidade
-    assert motivos_alerta(36, "1080p", vazio, s) == []
-    assert len(motivos_alerta(130, "4k", vazio, s)) == 1
+    assert len(motivos_alerta(25, "1080p", vazio, s)) == 1          # faixa de oportunidade
+    assert motivos_alerta(26, "1080p", vazio, s) == []
+    assert len(motivos_alerta(100, "4k", vazio, s)) == 1
     assert len(motivos_alerta(60, "1080p", vazio, s, preco_alvo=70)) == 1
 
     st = Estatisticas(minimo=90, mediana=120, amostras=5, coletas=5)
@@ -250,3 +250,29 @@ def test_verificacao_4k_cache(tmp_path):
     db.salvar_verificacao_4k(fid, True)
     assert db.verificacao_4k(fid) is True
     assert db.filme(fid).tem_4k_oficial
+
+
+def test_intercala_4k_e_bluray():
+    from types import SimpleNamespace
+    from bluray_monitor.pipeline import _intercalar
+    ofs = [SimpleNamespace(formato="1080p", peso=10 + i) for i in range(10)] + \
+          [SimpleNamespace(formato="4k", peso=10.1), SimpleNamespace(formato="4k", peso=10.2)]
+    out = _intercalar(ofs, 5)
+    assert [o.formato for o in out] == ["4k", "1080p", "4k", "1080p", "1080p"]
+    assert out[1].peso == 19  # melhor Blu-ray primeiro
+
+
+def test_painel_gera(tmp_path, s):
+    from bluray_monitor.db import Database
+    from bluray_monitor.models import Anuncio
+    from bluray_monitor import painel
+    db = Database(tmp_path / "p.db")
+    fid = db.criar_provisorio("Matrix")
+    a = Anuncio(loja="Enjoei", titulo="matrix 4k", preco=90.0, url="https://x/1", frete=10.0, condicao="usado")
+    db.inserir_historico(fid, "4k", "usado", [a], "2026-12-01T10:00:00")
+    db.inserir_historico(fid, "4k", "usado", [Anuncio(loja="Enjoei", titulo="matrix 4k", preco=70.0,
+                                                      url="https://x/2", condicao="usado")], "2026-12-02T10:00:00")
+    linhas = painel.dados(db, s)
+    assert len(linhas) == 1 and linhas[0]["p"] == 70.0 and linhas[0]["mn"] == 100.0 and linhas[0]["nc"] == 2
+    html = painel.gerar(db, s, tmp_path / "painel.html").read_text()
+    assert "/*DADOS*/null" not in html and "Matrix" in html
