@@ -370,7 +370,7 @@ class AmazonColetor(Coletor):
         # EUA com o título original; BR com o título em português (se houver outro)
         consultas = {"com": nomes[0], "com.br": nomes[1] if len(nomes) > 1 else nomes[0]}
         for dominio, consulta in consultas.items():
-            itens = self._busca(f"{consulta} 4K", 1, None, dominio)
+            itens = self._busca(f"{consulta} 4K Ultra HD Blu-ray", 1, None, dominio)
             if itens is None:
                 return None
             for a in itens:
