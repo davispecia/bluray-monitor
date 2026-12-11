@@ -245,7 +245,9 @@ function linha(r, i) {
   const dv = r.dv == null ? `<span class="sub">—</span>`
     : `<span class="${r.dv <= -1 ? "desc" : r.dv >= 1 ? "alta" : ""}">${r.dv > 0 ? "+" : ""}${r.dv.toFixed(0)}%</span>`;
   const pt = r.pt === true ? `<span class="tag tok">PT-BR</span>` : r.pt === false ? `<span class="tag twa">sem PT-BR</span>` : `<span class="sub">não lido</span>`;
-  const frete = r.fr === 0 ? "frete grátis" : r.fr ? `+ ${brl(r.fr)} frete` : "";
+  const frete = r.fr === 0 ? "frete grátis"
+    : r.fr && r.l === "Enjoei" ? `inclui ~${brl(r.fr)} de frete estimado`
+    : r.fr ? `inclui ${brl(r.fr)} de frete` : "+ frete não informado";
   return `<tr class="lin" data-i="${i}">
     <td><div class="tit">${esc(r.t)}${r.a ? ` <span class="sub">(${r.a})</span>` : ""}</div>
         ${r.o ? `<div class="sub">${esc(r.o)}</div>` : ""}${tags}</td>

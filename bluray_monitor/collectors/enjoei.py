@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from typing import Dict, List
+from typing import Dict, List, Optional
 from urllib.parse import quote_plus
 
 from ..config import Settings
@@ -70,8 +70,10 @@ class EnjoeiColetor(Coletor):
             if preco:
                 out.append(Anuncio(
                     loja="Enjoei", titulo=it["titulo"], preco=preco, url=it["url"],
-                    frete=None,  # o Enjoei só mostra o frete no checkout
+                    # o Enjoei só mostra o frete no checkout (depende do CEP): usamos uma estimativa
+                    frete=self.settings.frete_estimado_enjoei,
                     condicao="usado",
+                    extra={"frete_estimado": True},
                 ))
         return out
 
@@ -82,6 +84,9 @@ class EnjoeiColetor(Coletor):
                 anuncios.setdefault(a.url, a)
             self.pausa()
         return list(anuncios.values())
+
+    def buscar_titulo(self, nome: str) -> Optional[List[Anuncio]]:
+        return self._pagina(f"{nome} blu-ray")
 
     def descobrir(self) -> List[Anuncio]:
         vistos: Dict[str, Anuncio] = {}

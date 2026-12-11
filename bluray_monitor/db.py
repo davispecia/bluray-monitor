@@ -92,6 +92,14 @@ CREATE TABLE IF NOT EXISTS alertas_enviados (
     UNIQUE (filme_id, url, data_alerta)
 );
 
+-- rodízio de buscas pelo título de cada filme do catálogo, por loja
+CREATE TABLE IF NOT EXISTS buscas_titulo (
+    filme_id   INTEGER NOT NULL REFERENCES catalogo_canonico(id),
+    loja       TEXT    NOT NULL,
+    buscado_em TEXT    NOT NULL,
+    PRIMARY KEY (filme_id, loja)
+);
+
 -- 4K de marketplace sem confirmação no catálogo: resultado da checagem na Amazon
 CREATE TABLE IF NOT EXISTS verificacoes_4k (
     filme_id      INTEGER PRIMARY KEY REFERENCES catalogo_canonico(id),
@@ -227,6 +235,24 @@ class Database:
         if tem_4k:
             self.marcar_4k(filme_id, "verificação Amazon")
 
+    def proximos_para_buscar(self, loja: str, n: int) -> List[sqlite3.Row]:
+        """Filmes cuja busca pelo título nesta loja é a mais antiga (nunca buscados primeiro)."""
+        return self.conn.execute(
+            """SELECT c.id, c.titulo_ptbr, c.titulo_original FROM catalogo_canonico c
+               LEFT JOIN buscas_titulo b ON b.filme_id = c.id AND b.loja = ?
+               WHERE c.titulo_ptbr IS NOT NULL AND c.resolvido = 1
+               ORDER BY b.buscado_em IS NOT NULL, b.buscado_em,
+                        EXISTS (SELECT 1 FROM historico_precos h WHERE h.filme_id = c.id), c.id
+               LIMIT ?""",
+            (loja, n),
+        ).fetchall()
+
+    def marcar_buscado(self, filme_id: int, loja: str) -> None:
+        with self.conn:
+            self.conn.execute(
+                "INSERT OR REPLACE INTO buscas_titulo (filme_id, loja, buscado_em) VALUES (?, ?, datetime('now','localtime'))",
+                (filme_id, loja))
+
     def marcar_bluray(self, filme_id: int) -> None:
         with self.conn:
             self.conn.execute("UPDATE catalogo_canonico SET tem_bluray_oficial = 1 WHERE id = ?", (filme_id,))
@@ -248,6 +274,7 @@ class Database:
                     (old["preco_alvo"], old["fora_de_catalogo"], para),
                 )
             self.conn.execute("DELETE FROM verificacoes_4k WHERE filme_id = ?", (de,))
+            self.conn.execute("DELETE FROM buscas_titulo WHERE filme_id = ?", (de,))
             self.conn.execute("DELETE FROM catalogo_canonico WHERE id = ?", (de,))
 
     def filme(self, filme_id: int) -> FilmeCanonico:

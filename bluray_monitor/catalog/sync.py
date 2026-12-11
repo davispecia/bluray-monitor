@@ -1,6 +1,7 @@
 """Popula e atualiza o catálogo canônico.
 
     python -m bluray_monitor.catalog.sync --seed-4k            # lista de filmes com 4K UHD oficial
+    python -m bluray_monitor.catalog.sync --seed-tmdb          # filmes mais votados/bem avaliados (TMDb)
     python -m bluray_monitor.catalog.sync --detalhes 200       # idiomas/dublagem/legendas das edições
     python -m bluray_monitor.catalog.sync --resolver-pendentes 200
     python -m bluray_monitor.catalog.sync --resumo
@@ -51,6 +52,42 @@ def seed_4k(db: Database, s, paginas: int) -> dict:
     return stats
 
 
+LISTAS_TMDB = [
+    # (caminho, parâmetros, páginas de 20 filmes)
+    ("/discover/movie", {"sort_by": "vote_count.desc"}, 60),                       # os mais conhecidos
+    ("/movie/top_rated", {}, 30),                                                 # os mais bem avaliados
+    ("/discover/movie", {"sort_by": "vote_count.desc", "with_origin_country": "BR"}, 8),  # nacionais
+]
+
+
+def seed_tmdb(db: Database, escala: float = 1.0) -> dict:
+    """Põe no catálogo os filmes mais conhecidos e mais bem avaliados do TMDb.
+
+    Sem isso o catálogo só tem o que a varredura genérica das lojas encontrou; com isso o rodízio
+    de buscas por título passa a procurar cada um deles (ex.: a trilogia do Senhor dos Anéis).
+    """
+    resolver = Resolver(db)
+    if not resolver.tmdb.ativo:
+        raise SystemExit("defina TMDB_API_KEY no .env")
+    stats = {"lidos": 0, "novos": 0}
+    antes = db.resumo()["filmes"]
+    for caminho, params, paginas in LISTAS_TMDB:
+        for pagina in range(1, max(1, int(paginas * escala)) + 1):
+            res = resolver.tmdb._get(caminho, language="pt-BR", page=pagina, include_adult="false", **params)
+            for m in res.get("results", []):
+                stats["lidos"] += 1
+                resolver.registrar_info({
+                    "tmdb_id": m["id"],
+                    "titulo_ptbr": m.get("title"),
+                    "titulo_original": m.get("original_title"),
+                    "ano": int(m["release_date"][:4]) if m.get("release_date") else None,
+                })
+            if pagina >= res.get("total_pages", 0):
+                break
+    stats["novos"] = db.resumo()["filmes"] - antes
+    return stats
+
+
 def detalhes(db: Database, s, limite: int) -> int:
     nav = Navegador(s)
     amazon = AmazonColetor(s, nav, None)
@@ -74,6 +111,7 @@ def main(argv=None) -> int:
     p.add_argument("--config", default=str(RAIZ / "config.yaml"))
     p.add_argument("--db", default=str(RAIZ / "data" / "precos.db"))
     p.add_argument("--seed-4k", action="store_true", help="importa os filmes com 4K UHD oficial")
+    p.add_argument("--seed-tmdb", action="store_true", help="importa os filmes mais conhecidos do TMDb")
     p.add_argument("--paginas", type=int, help="páginas por busca no seed (padrão: seed_4k_paginas)")
     p.add_argument("--detalhes", type=int, metavar="N", help="lê idiomas de N edições pendentes")
     p.add_argument("--resolver-pendentes", type=int, metavar="N",
@@ -87,6 +125,8 @@ def main(argv=None) -> int:
     try:
         if args.seed_4k:
             print("seed 4K:", seed_4k(db, s, args.paginas or s.seed_4k_paginas))
+        if args.seed_tmdb:
+            print("seed TMDb:", seed_tmdb(db))
         if args.resolver_pendentes:
             print("provisórios resolvidos:", Resolver(db).resolver_provisorios(args.resolver_pendentes))
         if args.detalhes:

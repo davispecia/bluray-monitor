@@ -280,3 +280,47 @@ def test_painel_gera(tmp_path, s):
 
 def test_numero_do_titulo_nao_e_ano():
     assert chave_filme("Blade Runner 2049 [Blu-ray]") != chave_filme("Blade Runner (1982) [Blu-ray]")
+
+
+CARD_SCHINDLER = """Schindler's List
+4,8
+4,8 de 5 estrelas
+ (4,2 mil)
+DVD
+Preço, página do produto
+R$ 85,71
+R$85
+,
+71
+Economize R$ 15,00 nas compras de 2 ou mais
+Entrega R$ 12,90: sex., 25 de dez.
+Adicionar ao carrinho
+Blu-ray
+Preço, página do produto
+R$ 103,04
+R$103
+,
+04
+em até 3x de
+R$ 34,36
+Entrega GRÁTIS: ter., 29 de dez.
+Mais opções de compra
+R$ 60,00 (3 ofertas de produtos novos)
+4K Ultra HD
+Preço, página do produto
+R$ 136,35
+Entrega R$ 12,90: 28 - 29 de jan."""
+
+
+def test_secoes_card_amazon():
+    from bluray_monitor.collectors.amazon import formato_da_secao, secoes_card
+    links = [{"txt": "DVD", "href": "https://a/dp/AAAAAAAAA1"}, {"txt": "Blu-ray", "href": "https://a/dp/AAAAAAAAA2"},
+             {"txt": "4K Ultra HD", "href": "https://a/dp/AAAAAAAAA3"}]
+    s = secoes_card(CARD_SCHINDLER, links)
+    assert [(x["rotulo"], parse_preco(x["preco"]), x["frete"]) for x in s] == [
+        ("DVD", 85.71, 12.9), ("Blu-ray", 103.04, 0.0), ("4K Ultra HD", 136.35, 12.9)]
+    assert s[2]["href"].endswith("AAAAAAAAA3")
+    assert [formato_da_secao(x["rotulo"], "Schindler's List", i == 0) for i, x in enumerate(s)] == [None, "1080p", "4k"]
+    # título 4K com rótulo "Blu-ray": vale só para a edição principal
+    assert formato_da_secao("Blu-ray", "Schindler's List (4K Ultra HD + Blu-ray)", True) == "4k"
+    assert formato_da_secao("Blu-ray", "Schindler's List (4K Ultra HD + Blu-ray)", False) is None

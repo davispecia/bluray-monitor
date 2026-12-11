@@ -41,6 +41,10 @@ class Coletor:
     def enriquecer(self, anuncios: List[Anuncio]) -> None:
         """Chamado só com anúncios aprovados no filtro (ex.: cálculo de frete)."""
 
+    def buscar_titulo(self, nome: str) -> Optional[List[Anuncio]]:
+        """Busca um filme pelo nome (rodízio do catálogo). None = loja bloqueou."""
+        return []
+
     def pausa(self) -> None:
         time.sleep(random.uniform(self.settings.delay_min_s, self.settings.delay_max_s))
 

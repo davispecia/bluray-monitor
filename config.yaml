@@ -36,13 +36,20 @@ config:
     - {busca: blu-ray}
     - {busca: blu-ray, ordem: price-asc-rank}
     - {busca: blu-ray, ordem: date-desc-rank}
+    - {busca: blu-ray dublado}
+    - {busca: blu-ray filme legendado}
+    - {busca: box blu-ray coleção}
+    - {busca: steelbook blu-ray}
     - {busca: 4k ultra hd}
     - {busca: 4k ultra hd, ordem: price-asc-rank}
-  descoberta_enjoei: [blu-ray, bluray 4k, 4k uhd]
+    - {busca: 4k uhd dublado}
+  descoberta_enjoei: [blu-ray, bluray, blu ray filme, blu-ray lacrado, box blu-ray, steelbook, bluray 4k, 4k uhd]
   descoberta_mercadolivre: [blu-ray, 4k uhd blu-ray]
   paginas_amazon: 10
-  paginas_enjoei: 8
+  paginas_enjoei: 20
   paginas_mercadolivre: 10
+  buscas_por_titulo: {amazon: 60, enjoei: 100, mercadolivre: 60}   # rodízio: filmes do catálogo buscados pelo nome
+  frete_estimado_enjoei: 20           # o Enjoei só mostra o frete no checkout (depende do CEP)
   detalhes_por_execucao: 20           # edições por execução com idiomas/dublagem/legendas lidos
   verificacoes_4k_por_execucao: 15    # 4K fora do catálogo conferidos na Amazon antes de descartar
   max_resolucoes_externas: 300        # consultas ao TMDb/Wikidata por execução

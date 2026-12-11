@@ -69,8 +69,14 @@ class Oferta:
 def _linha_oferta(o: Oferta) -> str:
     e = html.escape
     a = o.anuncio
-    frete = (" + frete grátis" if a.frete == 0 else f" + {brl(a.frete)} frete" if a.frete
-             else " + frete a calcular")
+    if a.frete == 0:
+        frete = " com frete grátis"
+    elif a.frete and a.extra.get("frete_estimado"):
+        frete = f" ({brl(a.preco)} + ~{brl(a.frete)} de frete estimado)"
+    elif a.frete:
+        frete = f" ({brl(a.preco)} + {brl(a.frete)} de frete)"
+    else:
+        frete = " + frete (não informado)"
     fmt = "4K UHD" if o.formato == "4k" else "Blu-ray"
     partes = [
         f"💿 <b>{e(o.filme.nome)}</b> — {fmt}, {o.condicao}",

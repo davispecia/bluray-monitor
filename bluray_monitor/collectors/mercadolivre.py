@@ -103,6 +103,9 @@ class MercadoLivreColetor(Coletor):
                 anuncios.setdefault(a.url, a)
         return list(anuncios.values())
 
+    def buscar_titulo(self, nome: str) -> Optional[List[Anuncio]]:
+        return self._buscar(f"{nome} blu-ray")
+
     def descobrir(self) -> List[Anuncio]:
         vistos: Dict[str, Anuncio] = {}
         for consulta in self.settings.descoberta_mercadolivre:

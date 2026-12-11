@@ -42,10 +42,14 @@ JS_PRODUTO = """
 """
 
 JS_BUSCA = """
-() => Array.from(document.querySelectorAll('div[data-component-type="s-search-result"]')).slice(0, 20).map(el => {
+() => Array.from(document.querySelectorAll('div[data-component-type="s-search-result"]')).map(el => {
   const a = el.querySelector('a.a-link-normal[href*="/dp/"]');
   const h2 = el.querySelector('h2');
   const p = el.querySelector('.a-price:not(.a-text-price) .a-offscreen');
+  // um card pode ter várias edições (DVD, Blu-ray, 4K), cada uma com link, preço e entrega próprios
+  const links = Array.from(el.querySelectorAll('a[href*="/dp/"]'))
+    .map(x => ({txt: (x.innerText || '').trim(), href: x.href}))
+    .filter(x => x.txt && x.txt.length < 40);
   return {
     titulo: h2 ? (h2.getAttribute('aria-label') || h2.innerText).trim() : null,
     url: a ? a.href : null,
@@ -53,6 +57,7 @@ JS_BUSCA = """
     patrocinado: /patrocinado|sponsored/i.test(el.innerText.slice(0, 200)),
     preco: p ? p.innerText : null,
     texto: el.innerText,
+    links,
   };
 })
 """
@@ -106,6 +111,70 @@ def parse_detalhes(linhas: List[str]) -> dict:
 
 JS_CAPTCHA = "() => !!document.querySelector('form[action*=validateCaptcha]')"
 
+ROTULO_FORMATO_RE = re.compile(
+    r"^(dvd|blu-ray|blu-ray 3d|4k|4k ultra hd|4k uhd|ultra hd|multi-?formato|multi-format|prime video|"
+    r"vídeo sob demanda|capa dura|cd|vinil|kindle|hd|sd|uhd)$", re.I)
+PRECO_LINHA_RE = re.compile(r"^(?:R\$|US\$|\$)\s?\d[\d.]*,\d{2}$|^(?:US\$|\$)\s?\d[\d,]*\.\d{2}$")
+ENTREGA_RE = re.compile(r"^(?:entrega|frete|delivery|shipping)\b(.*)$", re.I)
+
+
+def secoes_card(texto: str, links: List[dict]) -> List[dict]:
+    """Divide o texto de um card de busca nas edições que ele lista.
+
+    Cada seção começa num rótulo de formato ("DVD", "Blu-ray", "4K Ultra HD") e traz o preço da
+    edição logo depois de "Preço, página do produto" e a linha "Entrega R$ 12,90" / "Entrega GRÁTIS".
+    Linhas como "R$ 101,52 (3 ofertas de produtos novos)" são de outros vendedores e ficam de fora.
+    """
+    secoes: List[dict] = []
+    atual: Optional[dict] = None
+    for bruta in texto.split("\n"):
+        linha = bruta.strip()
+        if not linha:
+            continue
+        if ROTULO_FORMATO_RE.match(linha):
+            atual = {"rotulo": linha, "preco": None, "frete": None, "href": None}
+            secoes.append(atual)
+            continue
+        if atual is None:
+            continue
+        # o primeiro valor "R$ 136,35" sozinho na linha é o preço da edição; parcelas vêm depois
+        if atual["preco"] is None and PRECO_LINHA_RE.match(linha):
+            atual["preco"] = linha
+            continue
+        m = ENTREGA_RE.match(linha)
+        if m and atual["frete"] is None:
+            resto = m.group(1)
+            if re.search(r"gr[áa]tis|free", resto, re.I):
+                atual["frete"] = 0.0
+            else:
+                v = re.search(r"(?:R\$|US\$|\$)\s?\d[\d.,]*", resto)
+                if v:
+                    atual["frete"] = parse_preco(v.group(0))
+    # liga cada seção ao link de mesmo rótulo, na ordem em que aparecem
+    rotulos = [l for l in links if ROTULO_FORMATO_RE.match(l.get("txt", ""))]
+    for sec in secoes:
+        for i, l in enumerate(rotulos):
+            if l["txt"].lower() == sec["rotulo"].lower():
+                sec["href"] = l["href"]
+                rotulos.pop(i)
+                break
+    return secoes
+
+
+def formato_da_secao(rotulo: str, titulo: str, primeira: bool) -> Optional[str]:
+    """'4k', '1080p' ou None (DVD, streaming, ou ambíguo)."""
+    r = rotulo.lower()
+    if "4k" in r or r in ("ultra hd", "uhd"):
+        return "4k"
+    if not r.startswith("blu-ray"):
+        return None
+    if detectar_formato(titulo) == "4k":
+        # a Amazon rotula muito 4K como "Blu-ray": vale para a edição principal do card;
+        # as outras edições do mesmo card não têm título próprio, então não dá para saber
+        return "4k" if primeira else None
+    return "1080p"
+
+
 GRATIS_RE = re.compile(r"(frete|entrega)\s+gr[áa]tis|free\s+(shipping|delivery)", re.I)
 VALOR = r"(?:R\$|US\$|\$)\s?\d[\d.,]*"
 FORMATO_CARD_RE = re.compile(r"\b(4K Ultra HD|4K UHD|Blu-ray|Blu-Ray|DVD)\b")
@@ -149,7 +218,7 @@ class AmazonColetor(Coletor):
                 anuncios.append(a)
             self.pausa()
         if not filme.amazon and self.settings.amazon_busca_automatica:
-            anuncios.extend(a for a in (self._busca(filme.consultas()[0]) or []) if not a.extra.get("sem_preco"))
+            anuncios.extend(self._busca(filme.consultas()[0]) or [])
             self.pausa()
         return anuncios
 
@@ -231,22 +300,29 @@ class AmazonColetor(Coletor):
             if not (it.get("url") and it.get("titulo")):
                 continue
             asin = it.get("asin") or (re.search(r"/dp/([A-Z0-9]{10})", it["url"]) or [None, None])[1]
-            url_limpa = f"https://www.amazon.{dominio}/dp/{asin}" if asin else it["url"]
-            texto = it.get("texto") or ""
             titulo = limpar_titulo(it["titulo"])
-            # o formato costuma vir fora do título, como link do card ("Blu-ray", "4K Ultra HD", "DVD")
-            fmt = FORMATO_CARD_RE.search(texto)
-            if fmt and not FORMATO_CARD_RE.search(titulo):
-                titulo = f"{titulo} [{fmt.group(1)}]"
-            anuncios.append(Anuncio(
-                loja=loja,
-                titulo=titulo,
-                preco=preco or 0.0,
-                frete=0.0 if GRATIS_RE.search(texto) else None,
-                url=url_limpa,
-                condicao="novo",
-                extra={"asin": asin, "sem_preco": not preco},
-            ))
+            secoes = secoes_card(it.get("texto") or "", it.get("links") or [])
+            if not secoes:  # card sem rótulos de edição: usa o preço principal
+                secoes = [{"rotulo": "Blu-ray", "preco": it.get("preco"), "frete": None, "href": it["url"]}]
+            for i, sec in enumerate(secoes):
+                fmt = formato_da_secao(sec["rotulo"], titulo, i == 0)
+                preco = parse_preco(sec["preco"])
+                if fmt is None or not preco:
+                    continue
+                asin_sec = (re.search(r"/dp/([A-Z0-9]{10})", sec.get("href") or "") or [None, asin])[1] if i else asin
+                url_limpa = f"https://www.amazon.{dominio}/dp/{asin_sec}" if asin_sec else it["url"]
+                tit = titulo
+                if detectar_formato(tit) != fmt:
+                    tit = f"{titulo} [{'4K Ultra HD' if fmt == '4k' else 'Blu-ray'}]"
+                anuncios.append(Anuncio(
+                    loja=loja,
+                    titulo=tit,
+                    preco=preco,
+                    frete=sec["frete"],
+                    url=url_limpa,
+                    condicao="novo",
+                    extra={"asin": asin_sec},
+                ))
         return anuncios
 
     def varrer(self, buscas: List[dict], paginas: int, dominio: str = "com.br") -> List[Anuncio]:
@@ -276,7 +352,11 @@ class AmazonColetor(Coletor):
                 if a.loja == "Amazon Global" and a.preco:
                     usd = usd or self.cambio.usd_brl()
                     a.preco = round(a.preco * usd, 2)
-        return [a for a in anuncios if not a.extra.get("sem_preco")]
+                    a.frete = round(a.frete * usd, 2) if a.frete else a.frete
+        return anuncios
+
+    def buscar_titulo(self, nome: str) -> Optional[List[Anuncio]]:
+        return self._busca(f"{nome} blu-ray")
 
     def verificar_4k(self, titulos: List[str]) -> Optional[bool]:
         """Procura o filme em 4K na Amazon (EUA e BR). `titulos`: original primeiro, depois PT-BR. True = achou edição 4K do mesmo filme;

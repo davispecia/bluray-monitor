@@ -31,14 +31,23 @@ class Settings:
         {"busca": "blu-ray"},
         {"busca": "blu-ray", "ordem": "price-asc-rank"},
         {"busca": "blu-ray", "ordem": "date-desc-rank"},
+        {"busca": "blu-ray dublado"},
+        {"busca": "blu-ray filme legendado"},
+        {"busca": "box blu-ray coleção"},
+        {"busca": "steelbook blu-ray"},
         {"busca": "4k ultra hd"},
         {"busca": "4k ultra hd", "ordem": "price-asc-rank"},
+        {"busca": "4k uhd dublado"},
     ])
-    descoberta_enjoei: List[str] = field(default_factory=lambda: ["blu-ray", "bluray 4k", "4k uhd"])
+    descoberta_enjoei: List[str] = field(default_factory=lambda: [
+        "blu-ray", "bluray", "blu ray filme", "blu-ray lacrado", "box blu-ray", "steelbook", "bluray 4k", "4k uhd"])
     descoberta_mercadolivre: List[str] = field(default_factory=lambda: ["blu-ray", "4k uhd blu-ray"])
     paginas_amazon: int = 10
-    paginas_enjoei: int = 8
+    paginas_enjoei: int = 20
     paginas_mercadolivre: int = 10
+    # rodízio: a cada execução, busca N filmes do catálogo pelo nome em cada loja
+    buscas_por_titulo: Dict[str, int] = field(default_factory=lambda: {"amazon": 60, "enjoei": 100, "mercadolivre": 60})
+    frete_estimado_enjoei: float = 20.0      # o Enjoei só mostra o frete no checkout
 
     # catálogo canônico
     max_resolucoes_externas: int = 300       # consultas TMDb/Wikidata por execução

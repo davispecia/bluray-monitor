@@ -50,6 +50,34 @@ def _idiomas(row) -> Optional[str]:
     return " · ".join(partes) or None
 
 
+def _rodizio_titulos(c: Coletor, nome: str, db: Database, s, resumo) -> List[Anuncio]:
+    """Busca pelo nome os filmes do catálogo há mais tempo sem busca nesta loja.
+
+    A varredura genérica só alcança as primeiras páginas de cada loja; o rodízio garante que todo
+    filme do catálogo (inclusive os do --seed-tmdb) seja procurado de tempos em tempos.
+    """
+    n = s.buscas_por_titulo.get(nome, 0)
+    out: List[Anuncio] = []
+    feitas = 0
+    for r in db.proximos_para_buscar(nome, n) if n else []:
+        try:
+            achados = c.buscar_titulo(r["titulo_ptbr"])
+        except Exception:  # noqa: BLE001
+            log.exception("[%s] falha na busca por '%s'", nome, r["titulo_ptbr"])
+            continue
+        if achados is None:  # bloqueio (CAPTCHA/403): tenta de novo na próxima execução
+            log.warning("[%s] rodízio interrompido (loja bloqueou)", nome)
+            break
+        db.marcar_buscado(r["id"], nome)
+        out += achados
+        feitas += 1
+        c.pausa()
+    resumo["buscas_titulo"] += feitas
+    if n:
+        log.info("[%s] rodízio de títulos: %d buscas, %d anúncios", nome, feitas, len(out))
+    return out
+
+
 def _peso(motivos: List[str], total: float, teto: Optional[float]) -> float:
     """Mais motivos primeiro; depois, o quanto está abaixo do teto do formato (comparável entre 4K e 1080p)."""
     return len(motivos) * 10 + (1 - total / teto if teto else 0)
@@ -118,6 +146,14 @@ def executar(cfg: Config, db: Database, lojas: Sequence[str] = LOJAS, dry_run: b
                     else:
                         brutos.append((a, None))
                 log.info("[%s] varredura: %d anúncios", nome, len(achados))
+                achados = _rodizio_titulos(c, nome, db, s, resumo)
+                for a in achados:
+                    motivo = motivo_descarte_geral(a, s)
+                    if motivo:
+                        resumo["descartados"] += 1
+                        log.debug("[%s] descartado (%s): %s", nome, motivo, a.titulo)
+                    else:
+                        brutos.append((a, None))
 
         # ---------- catálogo canônico + regra antipirataria do 4K ----------
         trava_4k = s.bloquear_4k_nao_oficial and db.catalogo_4k_pronto(s.min_catalogo_4k_para_bloquear)
